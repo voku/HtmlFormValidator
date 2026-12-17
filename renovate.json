@@ -2,5 +2,14 @@
     "$schema": "https://docs.renovatebot.com/renovate-schema.json",
     "extends": [
         "config:recommended"
+    ],
+    "packageRules": [
+        {
+            "description": "Stay on PHPUnit 9 or lower: newer PHPUnit majors need a newer PHP than this package supports (PHP ^7.4 || ^8.0) and changes to the tests; raise this cap when the tests are upgraded",
+            "matchPackageNames": [
+                "phpunit/phpunit"
+            ],
+            "allowedVersions": "<10"
+        }
     ]
 }

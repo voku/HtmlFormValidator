@@ -1,6 +1,6 @@
 # Changelog
 
-### unreleased
+### 3.1.0 (2026-12-17)
 
 - allow "voku/portable-utf8" `^7.0` next to `^6.x` (7.0 requires "voku/portable-ascii" `^3.0`); the tests pass with both
 - require "voku/simple_html_dom" `^5.1.1` (was `~5.0`): with libxml2 >= 2.14 (e.g. ubuntu-26.04), 5.1.0 leaks its internal `<?xml encoding="UTF-8" ?>` hack as a comment, which makes setting `innertext` fail with "Not valid HTML fragment!" on PHP < 8.0 (`ValidatorTest::testWithPost` on PHP 7.4)

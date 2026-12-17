@@ -3,6 +3,7 @@
 ### unreleased
 
 - allow "voku/portable-utf8" `^7.0` next to `^6.x` (7.0 requires "voku/portable-ascii" `^3.0`); the tests pass with both
+- require "voku/simple_html_dom" `^5.1.1` (was `~5.0`): 5.1.0 fails to parse the error HTML on PHP 7.x with libxml2 >= 2.14 ("Not valid HTML fragment!")
 
 ### 3.0.1 (2021-12-08)
 

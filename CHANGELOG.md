@@ -2,8 +2,11 @@
 
 ### 3.1.0 (2026-12-17)
 
-- allow "voku/portable-utf8" `^7.0` next to `^6.x` (7.0 requires "voku/portable-ascii" `^3.0`); the tests pass with both
-- require "voku/simple_html_dom" `^5.1.1` (was `~5.0`): with libxml2 >= 2.14 (e.g. ubuntu-26.04), 5.1.0 leaks its internal `<?xml encoding="UTF-8" ?>` hack as a comment, which makes setting `innertext` fail with "Not valid HTML fragment!" on PHP < 8.0 (`ValidatorTest::testWithPost` on PHP 7.4)
+- require PHP `^7.4 || ^8.0` (was `^7.3 || ^8.0`)
+- require "voku/simple_html_dom" `^5.1.1` (was `~4.7`): with libxml2 >= 2.14 (e.g. ubuntu-26.04), 5.1.0 leaks its internal `<?xml encoding="UTF-8" ?>` hack as a comment, which makes setting `innertext` fail with "Not valid HTML fragment!" on PHP < 8.0 (`ValidatorTest::testWithPost` on PHP 7.4)
+- allow "voku/portable-utf8" `^7.0` next to `~6.0` (7.0 requires "voku/portable-ascii" `^3.0`); the tests pass with both
+- fix: a `<form>` without an `id` keeps the same rule key (`html-element-validator-tmp-...`) with simple_html_dom 5.1, whose node path then contains its internal `simplevokuwrapper` element (e.g. when the HTML starts with text)
+- CI moved from Travis CI to GitHub Actions; the tests run on PHPUnit `^9.6`
 
 ### 3.0.1 (2021-12-08)
 

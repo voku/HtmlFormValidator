@@ -1,5 +1,14 @@
 # Changelog
 
+### Unreleased
+
+- fix: the default error messages contain the submitted value and were written into the html
+  (`data-error-template-selector`) without escaping. They are escaped now, `getErrorMessages()` still returns the
+  messages unescaped. Your own messages (`data-error-message--*`) can still contain html, but html in the message
+  template of a custom rule or in a translation is escaped now
+- fix: the submitted value of a `<textarea>` was written into the html without escaping, also with the filter "escape"
+- fix: a `<textarea>` value with a single `&` was lost (with a PHP warning) and `%50` was changed into `P`
+
 ### 3.1.0 (2026-12-17)
 
 - require PHP `^7.4 || ^8.0` (was `^7.3 || ^8.0`)

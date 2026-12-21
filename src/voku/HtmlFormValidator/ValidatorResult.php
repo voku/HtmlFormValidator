@@ -16,6 +16,13 @@ class ValidatorResult
     private $errors = [];
 
     /**
+     * Error messages from the "data-error-message--*" attributes: they can contain html and the value is already escaped.
+     *
+     * @var array<string, array<string, true>>
+     */
+    private $errorsFromHtml = [];
+
+    /**
      * @var array<mixed>
      */
     private $values = [];
@@ -94,6 +101,7 @@ class ValidatorResult
             $errorMsgFromHtml = $inputTag->getAttribute('data-error-message--' . \strtolower($fieldRule));
             if ($errorMsgFromHtml) {
                 $errorMsg = \sprintf($errorMsgFromHtml, \htmlspecialchars((string) $currentFieldValue, \ENT_COMPAT));
+                $this->errorsFromHtml[$field][$errorMsg] = true;
             }
         }
 
@@ -129,6 +137,12 @@ class ValidatorResult
         if ($inputTag) {
             $inputTag->setAttribute('aria-invalid', 'false');
 
+            if ($inputTag->tag === 'textarea' && \is_string($value)) {
+                // "val()" writes the text without escaping, and entities (e.g. from the "escape"-filter) and
+                // percent-encoded chars are decoded again in the html output, if we do not preserve them
+                $value = HtmlDomParser::replaceToPreserveHtmlEntities($this->escapeText($value));
+            }
+
             /** @noinspection UnusedFunctionResultInspection */
             $inputTag->val($value);
         }
@@ -151,6 +165,11 @@ class ValidatorResult
                     $errorMsgTemplate = $this->formDocument->findOneOrFalse($errorMsgTemplateSelector);
                     if ($errorMsgTemplate) {
                         foreach ($errors as $error) {
+                            // the default error messages contain the value from the user
+                            if (!isset($this->errorsFromHtml[$field][$error])) {
+                                $error = $this->escapeText((string) $error);
+                            }
+
                             $errorMsgTemplate->innertext .= ' ' . $error;
                         }
                     }
@@ -172,5 +191,17 @@ class ValidatorResult
         $this->values[$field] = $value;
 
         return $this;
+    }
+
+    /**
+     * Escape a text for the content of an html element, already existing entities are kept.
+     *
+     * @param string $text
+     *
+     * @return string
+     */
+    private function escapeText(string $text): string
+    {
+        return \htmlspecialchars($text, \ENT_NOQUOTES | \ENT_SUBSTITUTE | \ENT_HTML5, 'UTF-8', false);
     }
 }

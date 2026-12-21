@@ -1355,6 +1355,154 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
         static::assertTrue($v->isSuccess());
     }
 
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public function provideTextareaValues(): array
+    {
+        return [
+            'plain text'          => ['foo bar', 'foo bar'],
+            'empty'               => ['', ''],
+            'zero'                => ['0', '0'],
+            'quotes'              => ['"foo" \'bar\'', '"foo" \'bar\''],
+            'lines and unicode'   => ["ä\n€\n\n中", "ä\n€\n\n中"],
+            'ampersand'           => ['a & b &c; &', 'a &amp; b &amp;c; &amp;'],
+            'less than'           => ['1 < 2 > 1', '1 &lt; 2 &gt; 1'],
+            'tag'                 => ['<b>foo</b>', '&lt;b&gt;foo&lt;/b&gt;'],
+            'end tag'             => ['</textarea><b>foo</b>', '&lt;/textarea&gt;&lt;b&gt;foo&lt;/b&gt;'],
+            'entities'            => ['&lt;/textarea&gt;&#60;b&#x3e;', '&lt;/textarea&gt;&#60;b&#x3e;'],
+            'entity, no ";"'      => ['&lt/textarea&gt<b>', '&amp;lt/textarea&amp;gt&lt;b&gt;'],
+            'double encoded'      => ['&amp;lt;b&amp;gt;', '&amp;lt;b&amp;gt;'],
+            'percent encoded'     => ['%3C/textarea%3E%3Cb%3E', '%3C/textarea%3E%3Cb%3E'],
+            'percent and entity'  => ['%26lt;b%26gt;', '%26lt;b%26gt;'],
+            'invalid utf-8'       => ["foo \xff <b>", "foo \u{FFFD} &lt;b&gt;"],
+            'percent, plus, etc.' => ['100% + 1 | @ {{foo}} [bar]', '100% + 1 | @ {{foo}} [bar]'],
+        ];
+    }
+
+    /**
+     * @dataProvider provideTextareaValues
+     *
+     * @param string $value
+     * @param string $expected
+     */
+    public function testTextareaValueIsEscapedInTheHtml(string $value, string $expected)
+    {
+        $formValidator = new Validator(
+            '<form id="foo"><textarea name="bar" data-validator="stringType">old</textarea></form>'
+        );
+
+        $result = $formValidator->validate(['bar' => $value]);
+
+        static::assertTrue($result->isSuccess());
+        static::assertSame(['bar' => $value], $result->getValues());
+        static::assertSame(
+            '<form id="foo"><textarea name="bar" data-validator="stringType" aria-invalid="false">' . $expected . '</textarea></form>',
+            $result->getHtml()
+        );
+    }
+
+    public function testTextareaValueWithEscapeFilter()
+    {
+        $formValidator = new Validator(
+            '<form id="foo"><textarea name="bar" data-validator="notEmpty" data-filter="trim|escape"></textarea></form>'
+        );
+
+        $result = $formValidator->validate(['bar' => ' </textarea><b title="1">&lt; ']);
+
+        static::assertSame(['bar' => '&lt;&sol;textarea&gt;&lt;b title&equals;&quot;1&quot;&gt;&amp;lt&semi;'], $result->getValues());
+        static::assertStringContainsString(
+            '>&lt;&sol;textarea&gt;&lt;b title&equals;&quot;1&quot;&gt;&amp;lt&semi;</textarea></form>',
+            $result->getHtml()
+        );
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public function provideValuesForErrorMessages(): array
+    {
+        return [
+            'plain text'      => ['foo bar', '"foo bar"'],
+            'quotes'          => ['it\'s', '"it\'s"'],
+            'ampersand'       => ['a & b', '"a &amp; b"'],
+            'tag'             => ['<b>foo</b>', '"&lt;b&gt;foo&lt;/b&gt;"'],
+            'broken tag'      => ['<b title=\'1\'>foo', '"&lt;b title=\'1\'&gt;foo"'],
+            'end tag'         => ['</span><b>', '"&lt;/span&gt;&lt;b&gt;"'],
+            'entities'        => ['&lt;b&gt;', '"&lt;b&gt;"'],
+            'percent encoded' => ['%3Cb%3E', '"%3Cb%3E"'],
+        ];
+    }
+
+    /**
+     * @dataProvider provideValuesForErrorMessages
+     *
+     * @param string $value
+     * @param string $expected
+     */
+    public function testDefaultErrorMessageIsEscapedInTheHtml(string $value, string $expected)
+    {
+        $formValidator = new Validator(
+            '<form id="foo"><input type="text" name="bar" data-validator="email" data-error-template-selector="#error"><span id="error"></span></form>'
+        );
+
+        $result = $formValidator->validate(['bar' => $value]);
+
+        static::assertFalse($result->isSuccess());
+        static::assertStringContainsString(
+            '<span id="error">' . $expected . ' must be valid email</span>',
+            $result->getHtml()
+        );
+
+        // only the html is escaped
+        static::assertSame(['bar' => ['"' . $value . '" must be valid email']], $result->getErrorMessages());
+    }
+
+    public function testValueInAnAttributeOfACustomErrorMessageIsEscaped()
+    {
+        $formValidator = new Validator(
+            '<form id="foo">
+                <input
+                    type="text"
+                    name="bar"
+                    data-validator="email"
+                    data-error-message--email="<strong title=\'[%s]\'>wrong</strong>"
+                >
+            </form>'
+        );
+
+        $result = $formValidator->validate(['bar' => 'x\' lang=\'y']);
+
+        static::assertSame(
+            ['bar' => ["<strong title='[x&#039; lang=&#039;y]'>wrong</strong>"]],
+            $result->getErrorMessages()
+        );
+    }
+
+    public function testCustomErrorMessageCanContainHtml()
+    {
+        $formValidator = new Validator(
+            '<form id="foo">
+                <input
+                    type="text"
+                    name="bar"
+                    data-validator="email|maxLength(3)"
+                    data-error-message--email="<strong>[%s]</strong> is wrong."
+                    data-error-template-selector="#error"
+                >
+                <span id="error"></span>
+            </form>'
+        );
+
+        $result = $formValidator->validate(['bar' => '<b>foo</b>']);
+
+        // the own message is html and only its value is escaped, the default message is escaped completely
+        static::assertStringContainsString(
+            '<span id="error"> <strong>[&lt;b&gt;foo&lt;/b&gt;]</strong> is wrong. "&lt;b&gt;foo&lt;/b&gt;" is to long.</span>',
+            $result->getHtml()
+        );
+    }
+
     public function testWithPost()
     {
         $html = '

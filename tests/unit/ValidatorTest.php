@@ -1458,6 +1458,27 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
         static::assertSame(['bar' => ['"' . $value . '" must be valid email']], $result->getErrorMessages());
     }
 
+    public function testValueInAnAttributeOfACustomErrorMessageIsEscaped()
+    {
+        $formValidator = new Validator(
+            '<form id="foo">
+                <input
+                    type="text"
+                    name="bar"
+                    data-validator="email"
+                    data-error-message--email="<strong title=\'[%s]\'>wrong</strong>"
+                >
+            </form>'
+        );
+
+        $result = $formValidator->validate(['bar' => 'x\' lang=\'y']);
+
+        static::assertSame(
+            ['bar' => ["<strong title='[x&#039; lang=&#039;y]'>wrong</strong>"]],
+            $result->getErrorMessages()
+        );
+    }
+
     public function testCustomErrorMessageCanContainHtml()
     {
         $formValidator = new Validator(

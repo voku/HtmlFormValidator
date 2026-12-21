@@ -6,6 +6,8 @@
   (`data-error-template-selector`) without escaping. They are escaped now, `getErrorMessages()` still returns the
   messages unescaped. Your own messages (`data-error-message--*`) can still contain html, but html in the message
   template of a custom rule or in a translation is escaped now
+- fix: single quotes in the submitted value are escaped, too, if it is used in your own message
+  (e.g. `data-error-message--email="<a title='%s'>...</a>"`)
 - fix: the submitted value of a `<textarea>` was written into the html without escaping, also with the filter "escape"
 - fix: a `<textarea>` value with a single `&` was lost (with a PHP warning) and `%50` was changed into `P`
 

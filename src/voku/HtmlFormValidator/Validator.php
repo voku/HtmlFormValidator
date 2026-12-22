@@ -347,11 +347,24 @@ class Validator
             $htmlElementHelperId = 'html-element-validator-tmp-' . $fakeCssSelector;
         }
 
-        $htmlElementTagSelector = 'input, textarea, select';
+        $htmlElementTagSelector = 'input, textarea, select, button';
 
         // get the <input>-elements from the htmlElement
         $inputFields = [];
         foreach ($htmlElement->find($htmlElementTagSelector) as $inputField) {
+            // the browser does not send fields that belong to another form
+            if (
+                $htmlElement->tag === 'form'
+                &&
+                $inputField->hasAttribute('form')
+                &&
+                $inputField->getAttribute('form') !== $htmlElement->id
+                &&
+                !$inputField->hasAttribute('data-validator')
+            ) {
+                continue;
+            }
+
             $inputFields[] = $inputField;
         }
 
@@ -366,27 +379,58 @@ class Validator
 
         // get the values that the browser can send for checkboxes, radios and select boxes
         $selectableValues = [];
+        $textFields = [];
+        $subKeys = [];
+        $decodeValue = static function (string $value): string {
+            // "html_entity_decode()" ignores the entity of a carriage return
+            return \html_entity_decode((string) \preg_replace('/&#(?:0*13|x0*d);/i', "\r", $value), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+        };
         foreach ($inputFields as $inputField) {
             $inputName = $inputField->getAttribute('name');
 
+            // "foo[bar][]" is also a part of "foo[bar]" and "foo"
+            $parentName = $inputName;
+            while (($subKeyPos = \strrpos($parentName, '[')) !== false) {
+                $subKey = \substr($parentName, $subKeyPos);
+                $parentName = \substr($parentName, 0, $subKeyPos);
+                $subKeys[$parentName][$subKey] = true;
+            }
+
             if ($inputField->tag !== 'select') {
-                $value = $inputField->hasAttribute('value') ? $inputField->getAttribute('value') : 'on';
-                $value = \html_entity_decode($value, \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+                $inputType = \strtolower($inputField->getAttribute('type'));
+                if (
+                    $inputField->tag !== 'button'
+                    &&
+                    !\in_array($inputType, ['checkbox', 'radio', 'hidden', 'submit', 'button', 'reset', 'image'], true)
+                ) {
+                    $textFields[$inputName] = true;
+                }
+
+                $defaultValue = $inputType === 'checkbox' || $inputType === 'radio' ? 'on' : '';
+                $value = $inputField->hasAttribute('value') ? $inputField->getAttribute('value') : $defaultValue;
+                $value = $decodeValue($value);
                 $selectableValues[$inputName][$value] = $value;
 
                 continue;
             }
 
+            $isFirstOption = true;
             foreach ($inputField->getElementsByTagName('option') as $option) {
                 if ($option->hasAttribute('value')) {
-                    $value = \html_entity_decode($option->getAttribute('value'), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+                    $value = $decodeValue($option->getAttribute('value'));
                 } else {
-                    $value = \html_entity_decode($option->text(), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
-                    $value = \trim((string) \preg_replace('/[ \t\n\f\r]+/', ' ', $value), ' ');
+                    $value = \trim((string) \preg_replace('/[ \t\n\f\r]+/', ' ', $decodeValue($option->text())), ' ');
                 }
 
-                // e.g. "<option value="">Please choose</option>"
-                if ($value === '' && $inputField->hasAttribute('required')) {
+                // e.g. "<option value="">Please choose</option>", the browser does not accept it for a required field
+                $isPlaceholder = $isFirstOption
+                                 && $value === ''
+                                 && $inputField->hasAttribute('required')
+                                 && !$inputField->hasAttribute('multiple')
+                                 && (int) $inputField->getAttribute('size') <= 1
+                                 && $option->getNode()->parentNode->nodeName === 'select';
+                $isFirstOption = false;
+                if ($isPlaceholder) {
                     continue;
                 }
 
@@ -395,7 +439,25 @@ class Validator
         }
 
         foreach ($inputFields as $inputField) {
-            $this->parseInputForRules($inputField, $htmlElementHelperId, $selectableValues[$inputField->getAttribute('name')] ?? []);
+            if ($inputField->tag === 'button') {
+                continue;
+            }
+
+            $inputName = $inputField->getAttribute('name');
+            $inputValues = $selectableValues[$inputName] ?? [];
+            // other fields can also send a value for this name, e.g. a text field "foo[bar]" for the checkboxes "foo[]"
+            $isMixed = isset($textFields[$inputName]) || isset($subKeys[$inputName]);
+
+            if (\substr($inputName, -2) === '[]') {
+                $parentName = \substr($inputName, 0, -2);
+                // e.g. "<input type="hidden" name="foo" value="">" for a "<select name="foo[]" multiple>"
+                $inputValues += $selectableValues[$parentName] ?? [];
+                $isMixed = $isMixed || isset($textFields[$parentName]) || \count($subKeys[$parentName] ?? []) > 1;
+            }
+
+            if (!$isMixed || $inputField->hasAttribute('data-validator')) {
+                $this->parseInputForRules($inputField, $htmlElementHelperId, $inputValues);
+            }
             $this->parseInputForFilter($inputField, $htmlElementHelperId);
         }
 
@@ -444,6 +506,7 @@ class Validator
         $inputType = \strtolower($htmlElementField->getAttribute('type'));
         $inputRule = $htmlElementField->getAttribute('data-validator');
         $isSelectable = $htmlElementField->tag === 'select' || $inputType === 'checkbox' || $inputType === 'radio';
+        $isRequired = $htmlElementField->hasAttribute('required');
 
         if (!$htmlElementField->hasAttribute('data-validator')) {
             // the values of checkboxes, radios and select boxes are always checked
@@ -451,9 +514,25 @@ class Validator
                 return;
             }
 
+            // The browser does not send disabled fields: "disabled" or "<fieldset disabled>", except for its first "<legend>".
+            $node = $htmlElementField->getNode();
+            if (
+                $isRequired
+                &&
+                $node->ownerDocument !== null
+                &&
+                (new \DOMXPath($node->ownerDocument))->evaluate(
+                    '@disabled or count(ancestor::fieldset[@disabled])'
+                    . ' > count(ancestor::legend[not(preceding-sibling::legend)]/parent::fieldset[@disabled])',
+                    $node
+                )
+            ) {
+                $isRequired = false;
+            }
+
             // keep the rules from another element of the group
             if (isset($this->rules[$htmlElementHelperId][$inputName])) {
-                if ($htmlElementField->hasAttribute('required')) {
+                if ($isRequired) {
                     $this->required_rules[$htmlElementHelperId][$inputName] = $this->rules[$htmlElementHelperId][$inputName];
                 }
 
@@ -485,19 +564,31 @@ class Validator
 
             $inputPattern = \html_entity_decode($htmlElementField->getAttribute('pattern'), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
             if ($inputPattern !== '') {
-                // The regex needs the "u"-modifier, but then "\d" and "\w" would match more than in the browser.
-                $asciiClasses = [
+                // The regex needs the "u"-modifier, but then e.g. "\d" and "\w" would match more than in the browser.
+                $classes = [
                     '\d' => '0-9',
                     '\D' => '\x00-\x2f\x3a-\x{10ffff}',
                     '\w' => '0-9A-Z_a-z',
                     '\W' => '\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x{10ffff}',
+                    '\s' => '\x09-\x0d\x20\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}',
+                    '\S' => '\x00-\x08\x0e-\x1f\x21-\x{9f}\x{a1}-\x{167f}\x{1681}-\x{1fff}\x{200b}-\x{2027}\x{202a}-\x{202e}'
+                            . '\x{2030}-\x{205e}\x{2060}-\x{2fff}\x{3001}-\x{fefe}\x{ff00}-\x{10ffff}',
+                ];
+                $notInBrackets = [
+                    '.'  => '[^\n\r\x{2028}\x{2029}]',
+                    '\b' => '(?:(?<=[0-9A-Z_a-z])(?![0-9A-Z_a-z])|(?<![0-9A-Z_a-z])(?=[0-9A-Z_a-z]))',
+                    '\B' => '(?:(?<=[0-9A-Z_a-z])(?=[0-9A-Z_a-z])|(?<![0-9A-Z_a-z])(?![0-9A-Z_a-z]))',
                 ];
                 $isInBrackets = false;
                 $inputPattern = \preg_replace_callback(
-                    '/\\\\.|[\[\]\/]/s',
-                    static function (array $match) use ($asciiClasses, &$isInBrackets): string {
-                        if (isset($asciiClasses[$match[0]])) {
-                            return $isInBrackets ? $asciiClasses[$match[0]] : '[' . $asciiClasses[$match[0]] . ']';
+                    '/\\\\.|[\[\]\/.]/s',
+                    static function (array $match) use ($classes, $notInBrackets, &$isInBrackets): string {
+                        if (isset($classes[$match[0]])) {
+                            return $isInBrackets ? $classes[$match[0]] : '[' . $classes[$match[0]] . ']';
+                        }
+
+                        if (!$isInBrackets && isset($notInBrackets[$match[0]])) {
+                            return $notInBrackets[$match[0]];
                         }
 
                         if ($match[0] === '[' || $match[0] === ']') {
@@ -554,7 +645,8 @@ class Validator
         $this->rules_list[$htmlElementHelperId][$inputName] = $inputRules;
         $this->rules[$htmlElementHelperId][$inputName] = \implode('|', $inputRules);
 
-        if ($htmlElementField->hasAttribute('required')) {
+        // another element of the group can be required
+        if ($isRequired || isset($this->required_rules[$htmlElementHelperId][$inputName])) {
             $this->required_rules[$htmlElementHelperId][$inputName] = $this->rules[$htmlElementHelperId][$inputName];
         }
 

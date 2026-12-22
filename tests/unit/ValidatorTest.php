@@ -1527,6 +1527,11 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
             'parentheses'                    => [\sprintf($select, 'a) (b'), 'a) (b', true],
             'entity'                         => [\sprintf($select, 'A &amp; B &lt;'), 'A & B <', true],
             'quotes as entities'             => [\sprintf($select, '&quot;a&apos;'), '"a\'', true],
+            'line break'                     => ['<select name="x"><option value="a&#10;b">c</option></select>', "a\r\nb", true],
+            'line break, not normalized'     => ['<select name="x"><option value="a&#10;b">c</option></select>', "a\nb", true],
+            'line break, missing'            => ['<select name="x"><option value="a&#10;b">c</option></select>', 'ab', false],
+            'carriage return'                => ['<input type="checkbox" name="x" value="a&#13;b&#xD;&#10;c">', "a\r\nb\r\nc", true],
+            'carriage return as text'        => ['<input type="checkbox" name="x" value="a&amp;#13;b">', 'a&#13;b', true],
             'white space'                    => [\sprintf($select, "\n  a\n\t b "), 'a b', true],
             'number'                         => [\sprintf($select, '10'), '10', true],
             'number as int'                  => [\sprintf($select, '10'), 10, true],
@@ -1542,6 +1547,32 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
             'empty option, required'         => [$required, '', false],
             'other option, required'         => [$required, 'a', true],
             'missing, required'              => [$required, null, false],
+            'empty option, multiple'         => ['<select name="x" required multiple><option value=""></option></select>', '', true],
+            'empty option, size 2'           => ['<select name="x" required size="2"><option value=""></option></select>', '', true],
+            'empty option, size 1'           => ['<select name="x" required size="1"><option value=""></option></select>', '', false],
+            'empty option is not the first'  => ['<select name="x" required><option>a</option><option value=""></option></select>', '', true],
+            'empty option in a group'        => ['<select name="x" required><optgroup><option value=""></option></optgroup></select>', '', true],
+            'disabled'                       => ['<select name="x" required disabled><option>a</option></select>', null, true],
+            'disabled, other value'          => ['<select name="x" required disabled><option>a</option></select>', 'b', false],
+            'disabled, with validator'       => ['<select name="x" required disabled data-validator="strict"><option>a</option></select>', null, false],
+            'disabled and enabled radio'     => ['<input type="radio" name="x" value="a" disabled required><input type="radio" name="x" value="b" required>', null, false],
+            'only disabled radios'           => ['<input type="radio" name="x" value="a" disabled required><input type="radio" name="x" value="b" disabled required>', null, true],
+            'fieldset'                       => ['<fieldset><select name="x" required><option>a</option></select></fieldset>', null, false],
+            'disabled fieldset'              => ['<fieldset disabled><div><select name="x" required><option>a</option></select></div></fieldset>', null, true],
+            'disabled fieldset, legend'      => ['<fieldset disabled><legend><b><select name="x" required><option>a</option></select></b></legend></fieldset>', null, false],
+            'disabled fieldset, 2nd legend'  => ['<fieldset disabled><legend></legend><legend><select name="x" required><option>a</option></select></legend></fieldset>', null, true],
+            'disabled fieldset, 2x'          => ['<fieldset disabled><legend><fieldset disabled><input type="radio" name="x" required></fieldset></legend></fieldset>', null, true],
+            'other form'                     => ['<select form="bar" name="x" required><option>a</option></select>', null, true],
+            'other form, with validator'     => ['<select form="bar" name="x" required data-validator="strict"><option>a</option></select>', null, false],
+            'value from another form'        => ['<select name="x"><option>a</option></select><select form="bar" name="x"><option>b</option></select>', 'b', false],
+            'same form'                      => ['<select form="foo" name="x" required><option>a</option></select>', null, false],
+            'text field with the same name'  => ['<select name="x"><option>a</option></select><input name="x">', 'b', true],
+            'textarea with the same name'    => ['<textarea name="x"></textarea><select name="x"><option>a</option></select>', 'b', true],
+            'text field, strict'             => ['<select name="x" data-validator="strict"><option>a</option></select><input name="x">', 'b', false],
+            'button with the same name'      => ['<select name="x"><option>a</option></select><button name="x" value="b">c</button>', 'b', true],
+            'button, text'                   => ['<select name="x"><option>a</option></select><button name="x" value="b">c</button>', 'c', false],
+            'submit with the same name'      => ['<select name="x"><option>a</option></select><input type="submit" name="x" value="b">', 'b', true],
+            'hidden field without a value'   => ['<select name="x"><option>a</option></select><input type="hidden" name="x">', '', true],
             'missing, empty radio, required' => ['<input type="radio" name="x" value="" required>', null, false],
             'missing'                        => ['<select name="x"><option>a</option></select>', null, true],
             'select'                         => ['<select name="x"><option>a</option></select>', 'a', true],
@@ -1627,6 +1658,18 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
             'pipe and colon'              => ['a|b:c|d', 'b:c', true],
             'digits'                      => ['\d{5}', '12345', true],
             'digits, not ascii'           => ['\d{5}', '１２３４５', false],
+            'white space'                 => ['a\s+b', "a \u{a0}\u{feff}b", true],
+            'white space, control char'   => ['a\s+b', "a\u{85}b", false],
+            'white space in brackets'     => ['a[\s-]+b', "a\u{feff}-b", true],
+            'no white space'              => ['\S+[\S]', "a\u{85}ä", true],
+            'no white space, space'       => ['\S+[\S]', "a\u{feff}", false],
+            'word boundary'               => ['.*\b', 'a', true],
+            'word boundary, umlaut'       => ['.*\b', 'ä', false],
+            'no word boundary, umlaut'    => ['.*\B', 'ä', true],
+            'no word boundary'            => ['.*\B', 'a', false],
+            'dot'                         => ['a.b', "a\rb", false],
+            'dot in brackets'             => ['[.]+', '.', true],
+            'dot in brackets, other char' => ['[.]+', 'a', false],
             'digits in brackets'          => ['[\d.]+', '1.2', true],
             'digits in brackets, comma'   => ['[\d.]+', '1,2', false],
             'no digits'                   => ['\D+[\D]', 'aä１', true],
@@ -1691,6 +1734,8 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
             'array in the array'            => ['<input name="x[]" data-validator="maxLength(3)">', ['x' => ['a', ['long text']]], ['a', ['long text']], false],
             'checkboxes'                    => ['<input type="checkbox" name="x[]" value="a"><input type="checkbox" name="x[]" value="b">', ['x' => ['b']], ['b'], true],
             'checkboxes, other value'       => ['<input type="checkbox" name="x[]" value="a"><input type="checkbox" name="x[]" value="b">', ['x' => ['c']], ['c'], false],
+            'hidden field without []'       => ['<input type="hidden" name="x" value="">' . $select, ['x' => ''], [''], true],
+            'hidden field, other value'     => ['<input type="hidden" name="x" value="">' . $select, ['x' => 'c'], ['c'], false],
             'two selects'                   => ['<select name="x[]"><option>a</option></select><select name="x[]"><option>b</option></select>', ['x' => ['a', 'b']], ['a', 'b'], true],
             'inputs'                        => [\sprintf($email, 'x[]'), ['x' => ['a@isanemail.com', 'b@isanemail.com']], ['a@isanemail.com', 'b@isanemail.com'], true],
             'inputs, second is wrong'       => [\sprintf($email, 'x[]'), ['x' => ['a@isanemail.com', 'b']], ['a@isanemail.com', 'b'], false],
@@ -1715,6 +1760,40 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
 
         static::assertSame($isValid, $formValidatorResult->isSuccess());
         static::assertSame([$expected], \array_values($formValidatorResult->getValues()));
+    }
+
+    /**
+     * @return array<string, array{string, bool}>
+     */
+    public function provideFieldsWithRelatedNames(): array
+    {
+        return [
+            'text field x[other]' => ['<input type="checkbox" name="x[]" value="a"><input name="x[other]">', true],
+            'text field x'        => ['<input type="checkbox" name="x[]" value="a"><input name="x">', true],
+            'text field xx[b]'    => ['<input type="checkbox" name="x[]" value="a"><input name="xx[b]">', false],
+            'strict'              => ['<input type="checkbox" name="x[]" value="a" data-validator="strict"><input name="x[other]">', false],
+            'hidden field x[]'    => ['<select name="x"><option>a</option></select><input type="hidden" name="x[]" value="a">', true],
+        ];
+    }
+
+    /**
+     * @dataProvider provideFieldsWithRelatedNames
+     */
+    public function testTheDefaultCheckNeedsAllPossibleValues(string $fields, bool $isValid)
+    {
+        $formValidator = new Validator('<form>' . $fields . '</form>');
+
+        static::assertSame($isValid, $formValidator->validate(['x' => ['a', 'other' => 'b']])->isSuccess());
+    }
+
+    public function testRequiredRulesOfAGroup()
+    {
+        $formValidator = new Validator(
+            '<form id="foo"><input type="radio" name="x" value="a" required><input type="radio" name="x" value="b" data-validator="non-strict"></form>'
+        );
+
+        static::assertSame(['foo' => ['x' => 'non-strict']], $formValidator->getAllRules());
+        static::assertSame(['foo' => ['x' => 'non-strict']], $formValidator->getRequiredRules());
     }
 
     public function testOnlyOneErrorPerRuleForManyWrongValues()

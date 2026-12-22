@@ -256,6 +256,8 @@ By default we limit the submitted values to the values from the form e.g. for ch
 
 e.g.: ```data-validator="non-strict"```
 
+Without "data-validator", the values are not limited if a text field has the same name, e.g. ```name="colors[other]"``` for ```name="colors[]"```.
+
 If the name of the field contains "[]", e.g. ```name="colors[]"```, every submitted value is filtered and validated on its own.
 Without "[]", an array is not valid (except for ```type="file"```).
 

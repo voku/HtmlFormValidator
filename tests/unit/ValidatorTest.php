@@ -2065,9 +2065,10 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
             . ' data-error-template-selector="#error"><span id="error"></span></form>'
         );
 
+        // libxml >= 2.14 keeps control chars, older versions remove them
         static::assertStringContainsString(
             '<span id="error">' . $expected . '</span></form>',
-            $formValidator->validate(['x' => $value])->getHtml()
+            \str_replace("\x01", '', $formValidator->validate(['x' => $value])->getHtml())
         );
     }
 

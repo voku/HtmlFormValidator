@@ -1,6 +1,6 @@
 # Changelog
 
-### Unreleased
+### 4.0.0 (2026-12-22)
 
 - **breaking:** the values of `<select>`, checkboxes and radios are now also checked without `data-validator`, as described
   in the README: only the values from the form are valid. If you add options with JavaScript, use

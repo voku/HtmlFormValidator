@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace voku\HtmlFormValidator;
 
 use voku\helper\HtmlDomParser;
+use voku\helper\SimpleHtmlDom;
+use voku\helper\SimpleHtmlDomInterface;
 
 class ValidatorResult
 {
@@ -33,13 +35,22 @@ class ValidatorResult
     private $formDocument;
 
     /**
+     * The XPath of every element with this name.
+     *
+     * @var string[][]
+     */
+    private $fieldPaths;
+
+    /**
      * ValidatorResult constructor.
      *
      * @param HtmlDomParser $formDocument
+     * @param string[][]    $fieldPaths
      */
-    public function __construct($formDocument)
+    public function __construct($formDocument, array $fieldPaths)
     {
         $this->formDocument = clone $formDocument;
+        $this->fieldPaths = $fieldPaths;
     }
 
     /**
@@ -92,13 +103,13 @@ class ValidatorResult
      */
     public function setError(string $field, string $fieldRule, $errorMsg, $currentFieldValue): self
     {
-        $inputTag = $this->formDocument->findOneOrFalse('[name=\'' . $field . '\']');
-        if ($inputTag) {
-            $inputTag->setAttribute('aria-invalid', 'true');
+        $inputTags = $this->getInputTags($field);
+        if ($inputTags !== []) {
+            $inputTags[0]->setAttribute('aria-invalid', 'true');
 
             // overwrite the error message if needed
             $fieldRule = (new ValidatorRulesManager())->getClassViaAlias($fieldRule)['class'];
-            $errorMsgFromHtml = $inputTag->getAttribute('data-error-message--' . \strtolower($fieldRule));
+            $errorMsgFromHtml = $this->getFirstAttribute($inputTags, 'data-error-message--' . \strtolower($fieldRule));
             if ($errorMsgFromHtml) {
                 $errorMsg = \sprintf($errorMsgFromHtml, \is_array($currentFieldValue) ? '' : \htmlspecialchars((string) $currentFieldValue, \ENT_QUOTES));
                 $this->errorsFromHtml[$field][$errorMsg] = true;
@@ -133,14 +144,33 @@ class ValidatorResult
      */
     public function setValue(string $field, $value): self
     {
-        $inputTag = $this->formDocument->findOneOrFalse('[name=\'' . $field . '\']');
-        if ($inputTag) {
-            $inputTag->setAttribute('aria-invalid', 'false');
+        foreach ($this->getInputTags($field) as $key => $inputTag) {
+            if ($key === 0) {
+                $inputTag->setAttribute('aria-invalid', 'false');
+            }
 
-            if ($inputTag->tag === 'textarea' && \is_string($value)) {
-                // "val()" writes the text without escaping, and entities (e.g. from the "escape"-filter) and
-                // percent-encoded chars are decoded again in the html output, if we do not preserve them
-                $value = HtmlDomParser::replaceToPreserveHtmlEntities($this->escapeText($value));
+            if ($inputTag->tag === 'select' || \in_array($inputTag->getAttribute('type'), ['checkbox', 'radio'], true)) {
+                // the value can belong to every element of the group, "val()" only compares strings
+                if ($value !== null) {
+                    $inputTag->val(\array_map('\strval', \array_filter((array) $value, '\is_scalar')));
+                }
+
+                continue;
+            }
+
+            if ($key !== 0) {
+                continue;
+            }
+
+            if (\is_string($value)) {
+                if ($inputTag->tag === 'textarea') {
+                    // "val()" writes the text without escaping
+                    $value = $this->escapeText($value);
+                }
+
+                // entities (e.g. from the "escape"-filter), percent-encoded chars and unicode escape sequences are
+                // decoded again in the html output, if we do not preserve them
+                $value = HtmlDomParser::replaceToPreserveHtmlEntities($this->escapeUnicodeSequences($value));
             }
 
             /** @noinspection UnusedFunctionResultInspection */
@@ -158,21 +188,30 @@ class ValidatorResult
     public function writeErrorsIntoTheDom(): self
     {
         foreach ($this->errors as $field => $errors) {
-            $inputTag = $this->formDocument->findOneOrFalse('[name=\'' . $field . '\']');
-            if ($inputTag) {
-                $errorMsgTemplateSelector = $inputTag->getAttribute('data-error-template-selector');
-                if ($errorMsgTemplateSelector) {
-                    $errorMsgTemplate = $this->formDocument->findOneOrFalse($errorMsgTemplateSelector);
-                    if ($errorMsgTemplate) {
-                        foreach ($errors as $error) {
-                            // the default error messages contain the value from the user
-                            if (!isset($this->errorsFromHtml[$field][$error])) {
-                                $error = $this->escapeText((string) $error);
-                            }
+            $errorMsgTemplateSelector = $this->getFirstAttribute($this->getInputTags((string) $field), 'data-error-template-selector');
+            if (!$errorMsgTemplateSelector) {
+                continue;
+            }
 
-                            $errorMsgTemplate->innertext .= ' ' . $error;
-                        }
-                    }
+            $errorMsgTemplate = $this->formDocument->findOneOrFalse($errorMsgTemplateSelector);
+            if (!$errorMsgTemplate) {
+                continue;
+            }
+
+            $errorMsgNode = $errorMsgTemplate->getNode();
+            foreach ($errors as $error) {
+                // the default error messages contain the value from the user
+                if (!isset($this->errorsFromHtml[$field][$error])) {
+                    $error = $this->escapeText($error);
+                }
+
+                // "innertext" does not accept html that the parser changes, e.g. single quotes around an attribute
+                $errorDocument = HtmlDomParser::str_get_html('<div>' . $this->escapeUnicodeSequences($error) . '</div>')->getDocument();
+                if ($errorMsgNode->hasChildNodes()) {
+                    $errorMsgNode->appendChild($this->formDocument->getDocument()->createTextNode(' '));
+                }
+                foreach ($errorDocument->getElementsByTagName('div')->item(0)->childNodes ?? [] as $node) {
+                    $errorMsgNode->appendChild($this->formDocument->getDocument()->importNode($node, true));
                 }
             }
         }
@@ -194,6 +233,53 @@ class ValidatorResult
     }
 
     /**
+     * Get all elements with this name from the form, hidden fields last: e.g. the hidden field in front of a checkbox.
+     *
+     * @param string $field
+     *
+     * @return SimpleHtmlDomInterface[]
+     */
+    private function getInputTags(string $field): array
+    {
+        $xPath = new \DOMXPath($this->formDocument->getDocument());
+        $inputTags = [];
+        $hiddenInputTags = [];
+        foreach ($this->fieldPaths[$field] ?? [] as $path) {
+            $nodes = $xPath->query($path);
+            $node = $nodes ? $nodes->item(0) : null;
+            if (!$node instanceof \DOMElement) {
+                continue;
+            }
+
+            $inputTag = new SimpleHtmlDom($node, $this->formDocument);
+            if (\strtolower($inputTag->getAttribute('type')) === 'hidden') {
+                $hiddenInputTags[] = $inputTag;
+            } else {
+                $inputTags[] = $inputTag;
+            }
+        }
+
+        return \array_merge($inputTags, $hiddenInputTags);
+    }
+
+    /**
+     * @param SimpleHtmlDomInterface[] $inputTags
+     * @param string                   $attribute
+     *
+     * @return string <p>The value from the first element with this attribute.</p>
+     */
+    private function getFirstAttribute(array $inputTags, string $attribute): string
+    {
+        foreach ($inputTags as $inputTag) {
+            if ($inputTag->hasAttribute($attribute)) {
+                return $inputTag->getAttribute($attribute);
+            }
+        }
+
+        return '';
+    }
+
+    /**
      * Escape a text for the content of an html element, already existing entities are kept.
      *
      * @param string $text
@@ -203,5 +289,17 @@ class ValidatorResult
     private function escapeText(string $text): string
     {
         return \htmlspecialchars($text, \ENT_NOQUOTES | \ENT_SUBSTITUTE | \ENT_HTML5, 'UTF-8', false);
+    }
+
+    /**
+     * Keep e.g. "\u0041" as it is, otherwise the html output contains the char itself.
+     *
+     * @param string $html
+     *
+     * @return string
+     */
+    private function escapeUnicodeSequences(string $html): string
+    {
+        return \str_replace('\\u', '&#92;u', $html);
     }
 }

@@ -1,6 +1,8 @@
 <?php
 
 use Respect\Validation\Validator as v;
+use voku\HtmlFormValidator\Exceptions\UnknownFilter;
+use voku\HtmlFormValidator\Exceptions\UnknownValidationRule;
 use voku\HtmlFormValidator\Rules\MaxLength;
 use voku\HtmlFormValidator\Rules\NonStrict;
 use voku\HtmlFormValidator\Validator;
@@ -1499,7 +1501,7 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
 
         // the own message is html and only its value is escaped, the default message is escaped completely
         static::assertStringContainsString(
-            '<span id="error"> <strong>[&lt;b&gt;foo&lt;/b&gt;]</strong> is wrong. "&lt;b&gt;foo&lt;/b&gt;" is to long.</span>',
+            '<span id="error"><strong>[&lt;b&gt;foo&lt;/b&gt;]</strong> is wrong. "&lt;b&gt;foo&lt;/b&gt;" is to long.</span>',
             $result->getHtml()
         );
     }
@@ -1929,6 +1931,475 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
         $formValidator = new Validator('<form><input name="x" data-validator="auto" data-error-message--scalarVal="wrong [%s]"></form>');
 
         static::assertSame(['x' => ['wrong []']], $formValidator->validate(['x' => ['a']])->getErrorMessages());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function provideFieldNames(): array
+    {
+        $names = [
+            'foo', 'foo.bar', 'foo bar', 'foo..bar', '.foo', ' foo', 'foo ', 'foo.bar[a.b c]', 'foo.bar[]', 'foo[a][]',
+            'foo[a][b.c][]', 'foo[][a]', 'foo[a', 'foo[a]b', 'foo[a]b[c]', 'foo[a][b', 'foo[a[b]', 'foo]', 'foo-bar', 'ä.ö', "foo'bar",
+        ];
+
+        return \array_combine($names, \array_map(static function (string $name): array {
+            return [$name];
+        }, $names));
+    }
+
+    /**
+     * @dataProvider provideFieldNames
+     *
+     * @param string $name
+     */
+    public function testNameIsChangedLikeInPhp(string $name)
+    {
+        $formValidator = new Validator('<form><input name="' . $name . '" value="" data-validator="email"></form>');
+
+        // the same function as for "$_POST"
+        \parse_str(\rawurlencode($name) . '=wrong', $data);
+        $formValidatorResult = $formValidator->validate($data);
+        static::assertSame([$name => ['"wrong" must be valid email']], $formValidatorResult->getErrorMessages());
+        static::assertStringContainsString('aria-invalid="true"', $formValidatorResult->getHtml());
+
+        \parse_str(\rawurlencode($name) . '=foo@example.com', $data);
+        $formValidatorResult = $formValidator->validate($data);
+        static::assertTrue($formValidatorResult->isSuccess());
+        static::assertSame([$name => \substr($name, -2) === '[]' || $name === 'foo[][a]' ? ['foo@example.com'] : 'foo@example.com'], $formValidatorResult->getValues());
+    }
+
+    public function testNameIsNotChangedForOtherData()
+    {
+        $formValidator = new Validator('<form><input name="foo.bar" data-validator="email"></form>');
+
+        // e.g. from JSON
+        static::assertFalse($formValidator->validate(['foo.bar' => 'wrong'])->isSuccess());
+        static::assertFalse($formValidator->validate(['foo.bar' => null, 'foo_bar' => 'wrong'])->isSuccess());
+        static::assertFalse($formValidator->validate(['foo.bar' => 'wrong', 'foo_bar' => 'foo@example.com'])->isSuccess());
+        static::assertTrue($formValidator->validate(['foo.bar' => 'foo@example.com'])->isSuccess());
+        static::assertTrue($formValidator->validate(['bar' => 'wrong'])->isSuccess());
+    }
+
+    /**
+     * @return array<string, array{string, mixed, bool}>
+     */
+    public function provideHiddenFields(): array
+    {
+        $checkbox = '<input type="hidden" name="x" value="0"><input type="checkbox" name="x" value="1" %s>';
+        $yesOrNo = '<input type="hidden" name="x" value="no"><input type="checkbox" name="x" value="yes" required data-validator="non-strict|notEmpty" %s>';
+        $checkboxes = '<input type="hidden" name="x[]" value=""><input type="checkbox" name="x[]" value="1" required><input type="checkbox" name="x[]" value="2">';
+        $select = '<input type="hidden" name="x" value=""><select name="x[]" multiple required><option>a</option></select>';
+
+        return [
+            'checked'                     => [\sprintf($checkbox, 'required'), '1', true],
+            'not checked'                 => [\sprintf($checkbox, 'required'), '0', false],
+            'not checked, number'         => [\sprintf($checkbox, 'required'), 0, false],
+            'not checked, filter'         => [\sprintf($checkbox, 'required data-filter="trim"'), ' 0 ', false],
+            'not checked, strict'         => [\sprintf($checkbox, 'required data-validator="strict"'), '0', false],
+            'checked, non-strict'         => [\sprintf($yesOrNo, ''), 'yes', true],
+            'other value, non-strict'     => [\sprintf($yesOrNo, ''), 'other', true],
+            'not checked, non-strict'     => [\sprintf($yesOrNo, ''), 'no', false],
+            'not checked, other filter'   => [\sprintf($yesOrNo, 'data-filter="strtoupper"'), 'no', false],
+            'not checked, not required'   => [\sprintf($checkbox, ''), '0', true],
+            'not checked, disabled'       => [\sprintf($checkbox, 'required disabled'), '0', true],
+            'checkboxes, checked'         => [$checkboxes, ['', '2'], true],
+            'checkboxes, not checked'     => [$checkboxes, [''], false],
+            'checkboxes, hidden is last'  => ['<input type="checkbox" name="x[]" value="1" required><input type="hidden" name="x[]" value="">', [''], false],
+            'radio'                       => ['<input type="hidden" name="x" value=""><input type="radio" name="x" value="1" required>', '', false],
+            'select'                      => [$select, ['a'], true],
+            'select, nothing selected'    => [$select, '', false],
+            'same value'                  => ['<input type="hidden" name="x" value="1"><input type="checkbox" name="x" value="1" required>', '1', true],
+            'hidden field is always sent' => ['<input type="checkbox" name="x" value="1" required><input type="hidden" name="x" value="0">', '0', true],
+            'text field, non-strict'      => [\sprintf($yesOrNo, '') . '<input name="x">', 'no', true],
+            'text field'                  => ['<input type="hidden" name="x" value="0"><input type="checkbox" name="x" value="1" required><input name="x">', '0', true],
+        ];
+    }
+
+    /**
+     * @dataProvider provideHiddenFields
+     *
+     * @param string $fields
+     * @param mixed  $value
+     * @param bool   $isValid
+     */
+    public function testHiddenFieldIsNoAnswerForARequiredField(string $fields, $value, bool $isValid)
+    {
+        $formValidatorResult = (new Validator('<form>' . $fields . '</form>'))->validate(['x' => $value]);
+
+        static::assertSame($isValid, $formValidatorResult->isSuccess());
+    }
+
+    /**
+     * @return array<string, array{string, string, string}>
+     */
+    public function provideOwnErrorMessages(): array
+    {
+        return [
+            'text'                     => ['wrong [%s]', 'foo', 'wrong [foo]'],
+            'double quotes'            => ['<b class="a">[%s]</b>', 'foo', '<b class="a">[foo]</b>'],
+            'single quotes'            => ["<b class='a'>[%s]</b>", 'foo', '<b class="a">[foo]</b>'],
+            'no quotes'                => ['<b class=a>[%s]</b>', 'foo', '<b class="a">[foo]</b>'],
+            'value in an attribute'    => ["<b title='%s'>wrong</b>", '" \' <', '<b title="&quot; &#039; &lt;">wrong</b>'],
+            'text around a block'      => ['a <p>b</p> c', 'foo', 'a <p>b</p> c'],
+            'missing end tag'          => ['<b>[%s]', 'foo', '<b>[foo]</b>'],
+            'link'                     => ["<a href='/a?b=1&amp;c=2'>[%s]</a>", '&amp;', '<a href="/a?b=1&amp;c=2">[&amp;amp;]</a>'],
+            'control char'             => ['[%s]', "a\x01b", '[ab]'],
+            'unicode escape sequence'  => ['[%s]', 'a \u0041', '[a &#92;u0041]'],
+            'sequence in an attribute' => ["<b title='%s'>wrong</b>", '\u0041', '<b title="&#92;u0041">wrong</b>'],
+        ];
+    }
+
+    /**
+     * @dataProvider provideOwnErrorMessages
+     *
+     * @param string $message
+     * @param string $value
+     * @param string $expected
+     */
+    public function testOwnErrorMessageInTheHtml(string $message, string $value, string $expected)
+    {
+        $quote = \strpos($message, '"') === false ? '"' : "'";
+        $formValidator = new Validator(
+            '<form><input name="x" data-validator="email" data-error-message--email=' . $quote . $message . $quote
+            . ' data-error-template-selector="#error"><span id="error"></span></form>'
+        );
+
+        static::assertStringContainsString(
+            '<span id="error">' . $expected . '</span></form>',
+            $formValidator->validate(['x' => $value])->getHtml()
+        );
+    }
+
+    public function testErrorMessagesOfManyFields()
+    {
+        $formValidator = new Validator(
+            '<form><input name="x" data-validator="email"><input name="y" data-validator="email" data-error-template-selector="#foo">'
+            . '<input name="z" data-validator="email" data-error-template-selector="b"><b></b></form>'
+        );
+
+        static::assertStringContainsString(
+            '<b>"3" must be valid email</b></form>',
+            $formValidator->validate(['x' => '1', 'y' => '2', 'z' => '3'])->getHtml()
+        );
+    }
+
+    public function testErrorMessagesAreAppended()
+    {
+        $formValidator = new Validator(
+            '<form><input name="x" data-validator="email|maxLength(1)" data-error-message--email="<i>1</i>" data-error-message--maxlength="2"'
+            . ' data-error-template-selector="#error"><span id="error"><b class=\'a\'>Error:</b></span></form>'
+        );
+
+        static::assertStringContainsString(
+            '<span id="error"><b class="a">Error:</b> <i>1</i> 2</span></form>',
+            $formValidator->validate(['x' => "a\0b"])->getHtml()
+        );
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function provideFieldsForAText(): array
+    {
+        return [
+            'input'         => ['<input name="x" data-validator="stringType">'],
+            'textarea'      => ['<textarea name="x" data-validator="stringType"></textarea>'],
+            'error message' => ['<input name="x" data-validator="email" data-error-template-selector="#error"><span id="error"></span>'],
+        ];
+    }
+
+    /**
+     * @dataProvider provideFieldsForAText
+     *
+     * @param string $field
+     */
+    public function testUnicodeEscapeSequencesAreNotDecodedInTheHtml(string $field)
+    {
+        $html = (new Validator('<form>' . $field . '</form>'))->validate(['x' => 'a \u0041 \u00e4 \\\\u0042'])->getHtml();
+
+        static::assertStringContainsString('&#92;u0041', $html);
+        static::assertStringContainsString('&#92;u00e4', $html);
+        static::assertStringContainsString('&#92;u0042', $html);
+        static::assertStringNotContainsString('A', $html);
+        static::assertStringNotContainsString('B', $html);
+    }
+
+    /**
+     * @return array<string, array{string, mixed, string}>
+     */
+    public function provideGroups(): array
+    {
+        $hidden = '<input type="Hidden" name="x" value="0">';
+        $radio = '<input type="radio" name="x" value="a" data-validator="strict"%s><input type="radio" name="x" value="b"%s>';
+        $checkboxes = '<input type="checkbox" name="x[]" value="1" data-validator="strict"%s><input type="checkbox" name="x[]" value="2"%s>';
+
+        return [
+            'hidden field and checkbox'    => [
+                $hidden . '<input type="checkbox" name="x" value="1" data-validator="strict">',
+                '1',
+                $hidden . '<input type="checkbox" name="x" value="1" data-validator="strict" aria-invalid="false" checked>',
+            ],
+            'checkbox, not checked'        => [
+                $hidden . '<input type="checkbox" name="x" value="1" data-validator="strict" checked>',
+                '0',
+                $hidden . '<input type="checkbox" name="x" value="1" data-validator="strict" aria-invalid="false">',
+            ],
+            'checkbox, number'             => [
+                $hidden . '<input type="checkbox" name="x" value="1" data-validator="strict">',
+                1,
+                $hidden . '<input type="checkbox" name="x" value="1" data-validator="strict" aria-invalid="false" checked>',
+            ],
+            'radio'                        => [\sprintf($radio, ' checked', ''), 'b', \sprintf($radio, ' aria-invalid="false"', ' checked')],
+            'checkboxes'                   => [\sprintf($checkboxes, ' checked', ''), ['2'], \sprintf($checkboxes, ' aria-invalid="false"', ' checked')],
+            'hidden field and text field'  => [
+                $hidden . '<input type="text" name="x" data-validator="auto">',
+                'a',
+                $hidden . '<input type="text" name="x" data-validator="auto" aria-invalid="false" value="a">',
+            ],
+            'only a hidden field'          => [
+                '<input type="hidden" name="x" value="0" data-validator="auto">',
+                '1',
+                '<input type="hidden" name="x" value="1" data-validator="auto" aria-invalid="false">',
+            ],
+            'error attributes'             => [
+                $hidden . '<input type="checkbox" name="x" value="1" data-error-message--in="wrong" data-error-template-selector="b"><b></b>',
+                'a',
+                $hidden . '<input type="checkbox" name="x" value="1" data-error-message--in="wrong" data-error-template-selector="b" aria-invalid="true"><b>wrong</b>',
+            ],
+            'error attributes, 2nd radio'  => [
+                '<input type="radio" name="x" value="1"><input type="radio" name="x" value="2" data-error-message--in="wrong" data-error-template-selector="b"><b></b>',
+                'a',
+                '<input type="radio" name="x" value="1" aria-invalid="true">'
+                . '<input type="radio" name="x" value="2" data-error-message--in="wrong" data-error-template-selector="b"><b>wrong</b>',
+            ],
+        ];
+    }
+
+    /**
+     * @dataProvider provideGroups
+     *
+     * @param string $fields
+     * @param mixed  $value
+     * @param string $expected
+     */
+    public function testValueIsWrittenIntoTheRightField(string $fields, $value, string $expected)
+    {
+        static::assertSame(
+            '<form>' . $expected . '</form>',
+            (new Validator('<form>' . $fields . '</form>'))->validate(['x' => $value])->getHtml()
+        );
+    }
+
+    public function testValueIsWrittenIntoTheRightForm()
+    {
+        $html = '<form id="a"><input name="x" value="1"></form><form id="b"><input name="x" value="2" data-validator="auto"%s></form>';
+
+        static::assertSame(
+            \str_replace('value="2"', 'value="3"', \sprintf($html, ' aria-invalid="false"')),
+            (new Validator(\sprintf($html, ''), '#b'))->validate(['x' => '3'])->getHtml()
+        );
+    }
+
+    public function testPrependRulesNamespace()
+    {
+        $formValidator = new Validator('<form><input name="x" data-validator="length(20)"></form>');
+        static::assertFalse($formValidator->validate(['x' => 'length 20'])->isSuccess());
+        static::assertTrue($formValidator->validate(['x' => \str_repeat('a', 20)])->isSuccess());
+
+        // "append" does not replace a rule
+        $formValidator->appendRulesNamespace('voku\HtmlFormValidator\tests\Rules');
+        static::assertFalse($formValidator->validate(['x' => 'length 20'])->isSuccess());
+
+        $formValidator->prependRulesNamespace('voku\HtmlFormValidator\tests\Rules');
+        static::assertTrue($formValidator->validate(['x' => 'length 20'])->isSuccess());
+        static::assertFalse($formValidator->validate(['x' => \str_repeat('a', 20)])->isSuccess());
+
+        // the last one is the first
+        $formValidator->prependRulesNamespace('Respect\Validation\Rules');
+        static::assertFalse($formValidator->validate(['x' => 'length 20'])->isSuccess());
+
+        $this->expectException(UnknownValidationRule::class);
+        (new Validator('<form><input name="x" data-validator="strict(1)"></form>'))->validate(['x' => '1']);
+    }
+
+    /**
+     * @return array<string, array{string, bool}>
+     */
+    public function provideEmails(): array
+    {
+        return [
+            'simple'                 => ['foo@example.com', true],
+            'umlauts'                => ['FÖö@exämple.de', true],
+            'no domain'              => ['foo@bar', false],
+            'line break at the end'  => ["foo@example.com\n", false],
+            'line break'             => ["foo\n@example.com", false],
+            'control char in quotes' => ["\"a \x01\"@example.com", false],
+            'invisible char'         => ["foo\u{200B}@example.com", false],
+            'invalid utf-8'          => ["foo\xff@example.com", false],
+        ];
+    }
+
+    /**
+     * @dataProvider provideEmails
+     *
+     * @param string $email
+     * @param bool   $isValid
+     */
+    public function testEmail(string $email, bool $isValid)
+    {
+        foreach (['data-validator="email"', 'type="email" data-validator="auto"'] as $attributes) {
+            $formValidator = new Validator('<form><input name="x" ' . $attributes . '></form>');
+
+            static::assertSame($isValid, $formValidator->validate(['x' => $email])->isSuccess());
+        }
+    }
+
+    public function testInWithAText()
+    {
+        foreach (['abc' => true, 'abc,false' => true, 'abc,true' => false] as $arguments => $isValid) {
+            $formValidator = new Validator('<form><input name="x" data-validator="in(' . $arguments . ')"></form>');
+
+            static::assertTrue($formValidator->validate(['x' => 'bc'])->isSuccess());
+            static::assertSame($isValid, $formValidator->validate(['x' => 'BC'])->isSuccess());
+            static::assertFalse($formValidator->validate(['x' => 'd'])->isSuccess());
+        }
+    }
+
+    /**
+     * @return array<string, array{string, array<mixed>}>
+     */
+    public function provideArguments(): array
+    {
+        return [
+            'booleans and null'     => ['true,false, null ,1', [true, false, null, '1']],
+            'empty'                 => ['', ['']],
+            'one char'              => ['a', ['a']],
+            'serialized false'      => [\serialize(false), [false]],
+            'serialized array'      => [\serialize(['a', 1, null]), [['a', 1, null]]],
+            'serialized text'       => [\serialize('a,"b";'), ['a,"b";']],
+            'serialized null'       => [\serialize(null), [null]],
+            'serialized lines'      => [\serialize("a,\nb"), ["a,\nb"]],
+            'invalid serialized'    => ['s:5:"a";', ['s:5:"a";']],
+            'text after the value'  => ['s:1:"a";b', ['s:1:"a";b']],
+            'line break after it'   => ["N;\n", ['N;']],
+            'something like that'   => ['a:b', ['a:b']],
+        ];
+    }
+
+    /**
+     * @dataProvider provideArguments
+     *
+     * @param string       $arguments
+     * @param array<mixed> $expected
+     */
+    public function testArguments(string $arguments, array $expected)
+    {
+        $formValidator = new Validator("<form><input name='x' data-validator='auto' data-filter='own(" . $arguments . ")'></form>");
+        $formValidator->addCustomFilter('own', static function (string $value, ...$filterArguments): array {
+            return $filterArguments;
+        });
+
+        static::assertSame(['x' => $expected], $formValidator->validate(['x' => 'a'])->getValues());
+    }
+
+    /**
+     * @dataProvider provideObjects
+     *
+     * @param string $arguments
+     */
+    public function testObjectsAreNotUnserialized(string $arguments)
+    {
+        $formValidator = new Validator("<form><input name='x' data-validator='in(" . $arguments . ")'></form>");
+
+        $classes = [];
+        $autoloader = static function (string $class) use (&$classes) {
+            $classes[] = $class;
+        };
+        \spl_autoload_register($autoloader);
+        try {
+            $formValidator->validate(['x' => 'a']);
+            static::fail();
+        } catch (\InvalidArgumentException $invalidArgumentException) {
+            static::assertNotContains('FooBar', $classes);
+        } finally {
+            \spl_autoload_unregister($autoloader);
+        }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function provideObjects(): array
+    {
+        return [
+            'object'             => ['O:6:"FooBar":0:{}'],
+            'object in an array' => ['a:2:{i:0;s:1:"a";i:1;a:1:{i:0;O:6:"FooBar":0:{}}}'],
+        ];
+    }
+
+    /**
+     * @return array<string, array{string, mixed, mixed}>
+     */
+    public function provideFiltersForNumbers(): array
+    {
+        return [
+            'trim'                    => ['trim', 5, '5'],
+            'trim, float'             => ['trim', 1.5, '1.5'],
+            'trim, bool'              => ['trim', true, '1'],
+            'escape'                  => ['escape', 5, '5'],
+            'escape, bool'            => ['escape', false, ''],
+            'two filters'             => ['to_int|trim', '5', '5'],
+            'filter with a number'    => ['int_to_hex', 255, 'U+00ff'],
+            'argument'                => ['str_limit(4)', 'foo bar', 'foo…'],
+            'every value of an array' => ['trim', [' a', 1], ['a', '1']],
+        ];
+    }
+
+    /**
+     * @dataProvider provideFiltersForNumbers
+     *
+     * @param string $filter
+     * @param mixed  $value
+     * @param mixed  $expected
+     */
+    public function testFiltersForNumbers(string $filter, $value, $expected)
+    {
+        $formValidator = new Validator('<form><input name="x" data-validator="auto" data-filter="' . $filter . '"></form>');
+
+        static::assertSame(['x' => $expected], $formValidator->validate(['x' => $value])->getValues());
+    }
+
+    /**
+     * @dataProvider provideFunctionsThatAreNoFilter
+     *
+     * @param string $filter
+     */
+    public function testFunctionsThatAreNoFilter(string $filter)
+    {
+        $formValidator = new Validator('<form><input name="x" data-validator="auto" data-filter="' . $filter . '"></form>');
+
+        $this->expectException(UnknownFilter::class);
+        $formValidator->validate(['x' => __FILE__]);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function provideFunctionsThatAreNoFilter(): array
+    {
+        return [
+            'read a file'           => ['file_get_contents'],
+            'upper case'            => ['File_Get_Contents'],
+            'read a file, bom'      => ['file_has_bom'],
+            'read a file, binary'   => ['is_binary_file'],
+            'call a function'       => ['callback(a)'],
+            'call a function, map'  => ['chr_map(a)'],
+            'other input'           => ['filter_input(a)'],
+            'other input, array'    => ['filter_input_array'],
+            'print something'       => ['showSupport'],
+            'does not exist'        => ['foo'],
+        ];
     }
 
     public function testWithPost()

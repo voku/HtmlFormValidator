@@ -14,6 +14,7 @@ use Respect\Validation\Rules\HexRgbColor;
 use Respect\Validation\Rules\NumericVal;
 use Respect\Validation\Rules\Phone;
 use Respect\Validation\Rules\Url;
+use Respect\Validation\Validatable;
 use voku\helper\HtmlDomParser;
 use voku\helper\SimpleHtmlDomInterface;
 use voku\helper\UTF8;
@@ -24,6 +25,20 @@ use voku\HtmlFormValidator\Rules\In;
 
 class Validator
 {
+    /**
+     * Methods of "UTF8" that are no filter: they read files or other input, call a function or print something.
+     */
+    private const NOT_ALLOWED_FILTERS = [
+        'callback',
+        'chr_map',
+        'file_get_contents',
+        'file_has_bom',
+        'filter_input',
+        'filter_input_array',
+        'is_binary_file',
+        'showsupport',
+    ];
+
     /**
      * @var HtmlDomParser
      */
@@ -57,6 +72,21 @@ class Validator
      * @var bool[][]
      */
     private $default_fields = [];
+
+    /**
+     * The values that only a hidden field in front of a checkbox, radio or select box can send, e.g. the "0" in
+     * <input type="hidden" name="foo" value="0"><input type="checkbox" name="foo" value="1">
+     *
+     * @var In[]
+     */
+    private $hidden_values = [];
+
+    /**
+     * The XPath of every element with this name.
+     *
+     * @var string[][]
+     */
+    private $field_paths = [];
 
     /**
      * @var string[][]
@@ -157,6 +187,10 @@ class Validator
 
         switch ($fieldFilter) {
             case 'escape':
+                if (\is_scalar($currentFieldData)) {
+                    $currentFieldData = (string) $currentFieldData;
+                }
+
                 return \htmlentities($currentFieldData, \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
         }
 
@@ -182,15 +216,19 @@ class Validator
         // dynamic filters
         //
 
-        if (\method_exists(UTF8::class, $fieldFilter)) {
-            $currentFieldData = \call_user_func_array([UTF8::class, $fieldFilter], $fieldFilterArgs);
-        } else {
+        if (
+            !\is_callable([UTF8::class, $fieldFilter])
+            ||
+            \in_array(\strtolower($fieldFilter), self::NOT_ALLOWED_FILTERS, true)
+        ) {
             throw new UnknownFilter(
                 'No filter available for "' . $fieldFilter . '"'
             );
         }
 
-        return $currentFieldData;
+        // The reflection ignores the "strict_types" of this file: the value can be a number, e.g. from JSON,
+        // and the arguments from the html are strings.
+        return (new \ReflectionMethod(UTF8::class, $fieldFilter))->invokeArgs(null, $fieldFilterArgs);
     }
 
     /**
@@ -259,12 +297,15 @@ class Validator
     private function getCurrentFieldValue(array $htmlElementValues, string $field)
     {
         // "foo[bar][]" -> "foo", "bar", ""
-        $keys = [$field];
-        if (\preg_match('/^([^\[]+)\[(.*)]$/Ds', $field, $matches)) {
-            $keys = \array_merge([$matches[1]], \explode('][', $matches[2]));
+        $name = $field;
+        $keys = [];
+        if (\preg_match('/^([^\[]+)((?:\[[^]]*])+)/', $field, $matches)) {
+            $name = $matches[1];
+            $keys = \explode('][', \substr($matches[2], 1, -1));
         }
 
-        $values = [$htmlElementValues];
+        // PHP changes the name in "$_POST": "foo.bar" and "foo bar" -> "foo_bar"
+        $values = [$htmlElementValues[$name] ?? $htmlElementValues[\strtr(\ltrim($name, ' '), ' .[', '___')] ?? null];
         foreach ($keys as $key) {
             $valuesInner = [];
             foreach ($values as $value) {
@@ -316,6 +357,8 @@ class Validator
         $this->rules_list = [];
         $this->file_fields = [];
         $this->default_fields = [];
+        $this->hidden_values = [];
+        $this->field_paths = [];
 
         if ($this->selector) {
             $htmlElement = $this->htmlElementDocument->findOneOrFalse($this->selector);
@@ -381,12 +424,25 @@ class Validator
         $selectableValues = [];
         $textFields = [];
         $subKeys = [];
+        $visibleValues = [];
+        $hiddenValues = [];
+        $hiddenValuesInFront = [];
         $decodeValue = static function (string $value): string {
             // "html_entity_decode()" ignores the entity of a carriage return
             return \html_entity_decode((string) \preg_replace('/&#(?:0*13|x0*d);/i', "\r", $value), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
         };
         foreach ($inputFields as $inputField) {
             $inputName = $inputField->getAttribute('name');
+            $inputType = \strtolower($inputField->getAttribute('type'));
+
+            if ($inputField->tag !== 'button') {
+                $this->field_paths[$inputName][] = (string) $inputField->getNode()->getNodePath();
+            }
+
+            // PHP uses the last value, so only the value of a hidden field in front can be replaced
+            if ($inputField->tag === 'select' || $inputType === 'checkbox' || $inputType === 'radio') {
+                $hiddenValuesInFront[$inputName] = $hiddenValues[\preg_replace('/\[]$/D', '', $inputName)] ?? [];
+            }
 
             // "foo[bar][]" is also a part of "foo[bar]" and "foo"
             $parentName = $inputName;
@@ -397,7 +453,6 @@ class Validator
             }
 
             if ($inputField->tag !== 'select') {
-                $inputType = \strtolower($inputField->getAttribute('type'));
                 if (
                     $inputField->tag !== 'button'
                     &&
@@ -410,6 +465,11 @@ class Validator
                 $value = $inputField->hasAttribute('value') ? $inputField->getAttribute('value') : $defaultValue;
                 $value = $decodeValue($value);
                 $selectableValues[$inputName][$value] = $value;
+                if ($inputType === 'hidden') {
+                    $hiddenValues[$inputName][$value] = $value;
+                } else {
+                    $visibleValues[$inputName][$value] = $value;
+                }
 
                 continue;
             }
@@ -435,6 +495,7 @@ class Validator
                 }
 
                 $selectableValues[$inputName][$value] = $value;
+                $visibleValues[$inputName][$value] = $value;
             }
         }
 
@@ -445,6 +506,7 @@ class Validator
 
             $inputName = $inputField->getAttribute('name');
             $inputValues = $selectableValues[$inputName] ?? [];
+            $inputHiddenValues = $hiddenValuesInFront[$inputName] ?? [];
             // other fields can also send a value for this name, e.g. a text field "foo[bar]" for the checkboxes "foo[]"
             $isMixed = isset($textFields[$inputName]) || isset($subKeys[$inputName]);
 
@@ -452,7 +514,13 @@ class Validator
                 $parentName = \substr($inputName, 0, -2);
                 // e.g. "<input type="hidden" name="foo" value="">" for a "<select name="foo[]" multiple>"
                 $inputValues += $selectableValues[$parentName] ?? [];
+                $inputHiddenValues += $hiddenValues[$inputName] ?? [];
                 $isMixed = $isMixed || isset($textFields[$parentName]) || \count($subKeys[$parentName] ?? []) > 1;
+            }
+
+            $inputHiddenValues = \array_diff_key($inputHiddenValues, $visibleValues[$inputName] ?? []);
+            if (!$isMixed && $inputHiddenValues !== []) {
+                $this->hidden_values[$inputName] = new In($inputHiddenValues);
             }
 
             if (!$isMixed || $inputField->hasAttribute('data-validator')) {
@@ -722,7 +790,7 @@ class Validator
         }
 
         // init
-        $validatorResult = new ValidatorResult($this->htmlElementDocument);
+        $validatorResult = new ValidatorResult($this->htmlElementDocument, $this->field_paths);
 
         foreach ($this->rules_list as $htmlElementHelperId => $htmlElementFields) {
             foreach ($htmlElementFields as $field => $fieldRules) {
@@ -776,7 +844,18 @@ class Validator
                 $submittedValues = [$submittedValue];
                 if (!$isFile && \is_array($currentFieldValue) && \strpos($field, '[]') !== false) {
                     $currentFieldValues = $currentFieldValue;
-                    $submittedValues = $submittedValue;
+                    $submittedValues = (array) $submittedValue;
+                }
+
+                // e.g. the "0" of a hidden field, because the checkbox was not checked: this is no answer for a required field
+                if ($isRequired && isset($this->hidden_values[$field])) {
+                    $isAnswer = function ($value) use ($field): bool {
+                        return !$this->hidden_values[$field]->validate($value);
+                    };
+                    if (\array_filter($submittedValues, $isAnswer) === [] || \array_filter($currentFieldValues, $isAnswer) === []) {
+                        $currentFieldValues = [null];
+                        $submittedValues = [null];
+                    }
                 }
 
                 // The browser never sends an array here, and rules like "notEmpty" or "maxLength" would accept it.
@@ -820,12 +899,25 @@ class Validator
                         }
 
                         try {
-                            if ($validationClassArgs !== null) {
-                                $respectValidator = $respectValidatorFactory->rule($validationClass, $validationClassArgs);
-                            } else {
-                                $respectValidator = $respectValidatorFactory->rule($validationClass);
+                            // the factory always uses the rules from "Respect\\Validation" first
+                            $respectValidator = null;
+                            foreach ($this->rules_namespaces['prepend'] as $rules_namespace) {
+                                $ruleClass = $rules_namespace . $validationClass;
+                                if (
+                                    \is_subclass_of($ruleClass, Validatable::class)
+                                    &&
+                                    ($ruleReflection = new \ReflectionClass($ruleClass))->isInstantiable()
+                                ) {
+                                    $respectValidator = $ruleReflection->newInstanceArgs($validationClassArgs ?? []);
+
+                                    break;
+                                }
                             }
-                        } catch (ComponentException $componentException) {
+
+                            if ($respectValidator === null) {
+                                $respectValidator = $respectValidatorFactory->rule($validationClass, $validationClassArgs ?? []);
+                            }
+                        } catch (ComponentException | \ReflectionException $componentException) {
                             throw new UnknownValidationRule(
                                 'No rule defined for: ' . $field . ' (rule: ' . $fieldRule . ' | class: ' . $validationClass . ')',
                                 500,
@@ -861,7 +953,7 @@ class Validator
                     }
                 }
 
-                // do not write into the html without "data-validator": e.g. the first field can be a hidden field for a checkbox
+                // do not write into the html without "data-validator"
                 if ($hasPassed === true && !isset($this->default_fields[$htmlElementHelperId][$field])) {
                     $validatorResult->setValue($field, $currentFieldValue);
                 }

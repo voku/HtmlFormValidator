@@ -408,14 +408,17 @@ class Validator
                 continue;
             }
 
-            $inputFields[] = $inputField;
+            $inputFields[(string) $inputField->getNode()->getNodePath()] = $inputField;
         }
 
-        // get the <input>-elements with a matching form="id"
+        // get the <input>-elements with a matching form="id", in the order of the document: this is also the order of the request
         if (\strpos($htmlElementHelperId, 'html-element-validator-tmp') !== 0) {
+            $innerFields = $inputFields;
+            $inputFields = [];
             foreach ($this->htmlElementDocument->find($htmlElementTagSelector) as $inputField) {
-                if ($inputField->getAttribute('form') === $htmlElementHelperId) {
-                    $inputFields[] = $inputField;
+                $path = (string) $inputField->getNode()->getNodePath();
+                if (isset($innerFields[$path]) || $inputField->getAttribute('form') === $htmlElementHelperId) {
+                    $inputFields[$path] = $inputField;
                 }
             }
         }
@@ -429,14 +432,17 @@ class Validator
         $hiddenValuesInFront = [];
         $decodeValue = static function (string $value): string {
             // "html_entity_decode()" ignores the entity of a carriage return
-            return \html_entity_decode((string) \preg_replace('/&#(?:0*13|x0*d);/i', "\r", $value), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+            $value = \html_entity_decode((string) \preg_replace('/&#(?:0*13|x0*d);/i', "\r", $value), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+
+            // the kind of the line break is ignored, see "Rules\In"
+            return \str_replace(["\r\n", "\r"], "\n", $value);
         };
-        foreach ($inputFields as $inputField) {
+        foreach ($inputFields as $path => $inputField) {
             $inputName = $inputField->getAttribute('name');
             $inputType = \strtolower($inputField->getAttribute('type'));
 
             if ($inputField->tag !== 'button') {
-                $this->field_paths[$inputName][] = (string) $inputField->getNode()->getNodePath();
+                $this->field_paths[$inputName][] = $path;
             }
 
             // PHP uses the last value, so only the value of a hidden field in front can be replaced
@@ -931,8 +937,14 @@ class Validator
                             continue;
                         }
 
-                        // a filter like "escape" can change a value from the form
-                        if ($respectValidator instanceof In && $respectValidator->validate($submittedValues[$key])) {
+                        // a filter like "escape" can change a value from the form, but e.g. "in(foo)" checks the filtered value
+                        if (
+                            $validationClassArray['object']
+                            &&
+                            $respectValidator instanceof In
+                            &&
+                            $respectValidator->validate($submittedValues[$key])
+                        ) {
                             continue;
                         }
 

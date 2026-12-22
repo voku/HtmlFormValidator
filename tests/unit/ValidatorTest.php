@@ -2010,6 +2010,7 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
             'select'                      => [$select, ['a'], true],
             'select, nothing selected'    => [$select, '', false],
             'same value'                  => ['<input type="hidden" name="x" value="1"><input type="checkbox" name="x" value="1" required>', '1', true],
+            'same value, line breaks'     => ['<input type="hidden" name="x" value="a&#10;b"><input type="checkbox" name="x" value="a&#13;&#10;b" required>', "a\r\nb", true],
             'hidden field is always sent' => ['<input type="checkbox" name="x" value="1" required><input type="hidden" name="x" value="0">', '0', true],
             'text field, non-strict'      => [\sprintf($yesOrNo, '') . '<input name="x">', 'no', true],
             'text field'                  => ['<input type="hidden" name="x" value="0"><input type="checkbox" name="x" value="1" required><input name="x">', '0', true],
@@ -2028,6 +2029,16 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
         $formValidatorResult = (new Validator('<form>' . $fields . '</form>'))->validate(['x' => $value]);
 
         static::assertSame($isValid, $formValidatorResult->isSuccess());
+    }
+
+    public function testHiddenFieldInFrontOfTheForm()
+    {
+        $hidden = '<input type="hidden" name="x" value="0" form="foo">';
+        $form = '<form id="foo"><input type="checkbox" name="x" value="1" required></form>';
+
+        static::assertFalse((new Validator($hidden . $form))->validate(['x' => '0'])->isSuccess());
+        static::assertTrue((new Validator($hidden . $form))->validate(['x' => '1'])->isSuccess());
+        static::assertTrue((new Validator($form . $hidden))->validate(['x' => '0'])->isSuccess());
     }
 
     /**
@@ -2153,6 +2164,16 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
             ],
             'radio'                        => [\sprintf($radio, ' checked', ''), 'b', \sprintf($radio, ' aria-invalid="false"', ' checked')],
             'checkboxes'                   => [\sprintf($checkboxes, ' checked', ''), ['2'], \sprintf($checkboxes, ' aria-invalid="false"', ' checked')],
+            'upper case type'              => [
+                \str_replace(['checkbox', 'type="'], ['CheckBox', 'TYPE="'], \sprintf($checkboxes, '', '')),
+                ['2'],
+                \sprintf($checkboxes, ' aria-invalid="false"', ' checked'),
+            ],
+            'text field and select'        => [
+                '<input name="x" data-validator="auto"><select name="x"><option value="a\user">a</option></select>',
+                'a\user',
+                '<input name="x" data-validator="auto" aria-invalid="false" value="a&#92;user"><select name="x"><option value="a\user" selected>a</option></select>',
+            ],
             'hidden field and text field'  => [
                 $hidden . '<input type="text" name="x" data-validator="auto">',
                 'a',
@@ -2254,6 +2275,17 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
 
             static::assertSame($isValid, $formValidator->validate(['x' => $email])->isSuccess());
         }
+    }
+
+    public function testInChecksTheFilteredValue()
+    {
+        $formValidator = new Validator('<form><input name="x" data-validator="in(abc)" data-filter="own"></form>');
+        $formValidator->addCustomFilter('own', static function (string $value): string {
+            return $value === 'd' ? 'a' : 'd';
+        });
+
+        static::assertFalse($formValidator->validate(['x' => 'a'])->isSuccess());
+        static::assertTrue($formValidator->validate(['x' => 'd'])->isSuccess());
     }
 
     public function testInWithAText()

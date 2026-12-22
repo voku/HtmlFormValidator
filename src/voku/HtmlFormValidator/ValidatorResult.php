@@ -149,9 +149,14 @@ class ValidatorResult
                 $inputTag->setAttribute('aria-invalid', 'false');
             }
 
-            if ($inputTag->tag === 'select' || \in_array($inputTag->getAttribute('type'), ['checkbox', 'radio'], true)) {
+            $inputType = \strtolower($inputTag->getAttribute('type'));
+            if ($inputTag->tag === 'select' || $inputType === 'checkbox' || $inputType === 'radio') {
                 // the value can belong to every element of the group, "val()" only compares strings
                 if ($value !== null) {
+                    if ($inputTag->tag !== 'select') {
+                        // "val()" does not know e.g. "CheckBox"
+                        $inputTag->setAttribute('type', $inputType);
+                    }
                     $inputTag->val(\array_map('\strval', \array_filter((array) $value, '\is_scalar')));
                 }
 
@@ -162,19 +167,20 @@ class ValidatorResult
                 continue;
             }
 
-            if (\is_string($value)) {
+            $inputValue = $value;
+            if (\is_string($inputValue)) {
                 if ($inputTag->tag === 'textarea') {
                     // "val()" writes the text without escaping
-                    $value = $this->escapeText($value);
+                    $inputValue = $this->escapeText($inputValue);
                 }
 
                 // entities (e.g. from the "escape"-filter), percent-encoded chars and unicode escape sequences are
                 // decoded again in the html output, if we do not preserve them
-                $value = HtmlDomParser::replaceToPreserveHtmlEntities($this->escapeUnicodeSequences($value));
+                $inputValue = HtmlDomParser::replaceToPreserveHtmlEntities($this->escapeUnicodeSequences($inputValue));
             }
 
             /** @noinspection UnusedFunctionResultInspection */
-            $inputTag->val($value);
+            $inputTag->val($inputValue);
         }
 
         return $this;

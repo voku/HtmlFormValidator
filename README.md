@@ -261,6 +261,11 @@ Without "data-validator", the values are not limited if a text field has the sam
 If the name of the field contains "[]", e.g. ```name="colors[]"```, every submitted value is filtered and validated on its own.
 Without "[]", an array is not valid (except for ```type="file"```).
 
+PHP changes some names in "$_POST", e.g. ```name="user.email"``` into "user_email". The validator does the same, but the result
+(e.g. "getValues()") contains the name from the form.
+
+A hidden field in front of a checkbox, e.g. ```<input type="hidden" name="terms" value="0">```, is no answer if the checkbox is "required".
+
 By default we use the error messages from the validation exception class, but you can use your own error messages via:
 "data-error-message--RULE_NAME_HERE" in the html.
 
@@ -334,6 +339,9 @@ $formValidator->addCustomRule('foobar', \Respect\Validation\Rules\CustomRule::cl
 
 e.g.: ```data-validator="foobar"```
 
+You can also use your own namespace: ```$formValidator->appendRulesNamespace('App\\Rules')```, or "prependRulesNamespace()", if your
+rule replaces a rule from Respect\Validation with the same name.
+
 
 ### Filter
 
@@ -341,7 +349,7 @@ You can also use some simple filters, that will be applied on the input-data.
 
 - trim
 - escape (htmlentities with ENT_QUOTES | ENT_HTML5)
-- ... and all methods from [here](https://github.com/voku/portable-utf8/blob/master/README.md)
+- ... and all methods from [here](https://github.com/voku/portable-utf8/blob/master/README.md), except for methods that e.g. read files
 
 e.g.: ```data-filter="strip_tags(<p>)"```
 
@@ -363,6 +371,10 @@ $formValidator->addCustomFilter(
 ```
 
 e.g.: ```data-filter="append_lall"```
+
+### Security
+
+The attributes in the html decide which rules and filters are used, so never use html from a user as the form.
 
 
 ### Unit Test

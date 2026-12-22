@@ -13,16 +13,23 @@ use Respect\Validation\Rules\AbstractRule;
 class In extends AbstractRule
 {
     /**
-     * @var string[]
+     * @var string|string[]
      */
     protected $haystack;
 
     /**
-     * @param string[] $haystack
+     * @var bool
      */
-    public function __construct(array $haystack)
+    protected $compareIdentical;
+
+    /**
+     * @param string|string[] $haystack         <p>All valid values, or a text that must contain the value.</p>
+     * @param bool            $compareIdentical <p>Case-sensitive, only used if $haystack is a text.</p>
+     */
+    public function __construct($haystack, bool $compareIdentical = false)
     {
-        $this->haystack = \str_replace(["\r\n", "\r"], "\n", $haystack);
+        $this->haystack = \is_array($haystack) ? \str_replace(["\r\n", "\r"], "\n", $haystack) : $haystack;
+        $this->compareIdentical = $compareIdentical;
     }
 
     /**
@@ -32,6 +39,10 @@ class In extends AbstractRule
      */
     public function validate($input): bool
     {
+        if (!\is_array($this->haystack)) {
+            return (new \Respect\Validation\Rules\In($this->haystack, $this->compareIdentical))->validate($input);
+        }
+
         return \is_scalar($input) && \in_array(\str_replace(["\r\n", "\r"], "\n", (string) $input), $this->haystack, true);
     }
 }

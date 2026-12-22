@@ -9,6 +9,16 @@
   disabled fields
 - **breaking:** a field without `[]` in its name no longer accepts an array (except `type="file"`), e.g. "notEmpty" and
   "maxLength" accepted it. The message is from the rule "scalarVal"
+- **breaking:** rules from `prependRulesNamespace()` are now really used before the rules from Respect\Validation with the
+  same name, before there was no difference to `appendRulesNamespace()`. So `email` is now the rule from this library: it
+  also accepts e.g. `föö@exämple.de`, but no line breaks and no invisible chars. `in` with a list compares the values as
+  strings, like for `<select>`
+- **breaking:** a field with a dot or a space in its name (e.g. `user.email`) was never checked and with `required` it was
+  always invalid, because PHP changes the name into `user_email`. `getValues()` still uses the name from the form
+- **breaking:** the value of a hidden field in front of a `required` checkbox, radio or select box with the same name
+  (e.g. `0`) is no answer, before the field was valid although nothing was checked
+- **breaking:** `data-filter` can no longer use the methods of `UTF8` that read files or other input, call a function or
+  print something, and serialized arguments can no longer contain objects
 - fix: fields like `foo[]` or `foo[][bar]` and fields with more than four levels were never checked, and with `required`
   they were always invalid. Every value is checked on its own now, `getValues()` returns an array
 - fix: the check for the values from the form
@@ -36,6 +46,16 @@
   (e.g. `data-error-message--email="<a title='%s'>...</a>"`)
 - fix: the submitted value of a `<textarea>` was written into the html without escaping, also with the filter "escape"
 - fix: a `<textarea>` value with a single `&` was lost (with a PHP warning) and `%50` was changed into `P`
+- fix: unicode escape sequences in the submitted value (e.g. `\u0041`) were decoded in the html
+- fix: your own message (`data-error-message--*`) ended in the exception "Not valid HTML fragment!", if the parser changed
+  its html, e.g. because of `<b class='foo'>`, and every message did, if the submitted value contained a control char
+- fix: `getHtml()` wrote the value into the first field with this name. Now a hidden field in front of a checkbox is not
+  changed, every checkbox, radio and select box of a group is updated, and a field with the same name in another form is
+  not used. The `data-error-*` attributes can be at every field of a group
+- fix: a `'` in the name of a field ended in an exception
+- fix: the arguments `true` and `false` of rules and filters were both `true`
+- fix: filters like `trim` or `escape` ended in a `TypeError` for numbers and booleans, e.g. from JSON, and filters with a
+  number as argument (e.g. `str_limit(10)`) for every value
 
 ### 3.1.0 (2026-12-17)
 

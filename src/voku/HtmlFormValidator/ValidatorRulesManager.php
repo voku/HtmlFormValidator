@@ -66,6 +66,11 @@ class ValidatorRulesManager
 
         $class = \ucfirst(\trim(\str_replace(['-', '_'], '', $class)));
 
+        // "non-strict" -> "NonStrict", otherwise the autoloader does not find the file on a case-sensitive file system
+        if (\strtolower($class) === 'nonstrict') {
+            $class = 'NonStrict';
+        }
+
         /** @noinspection UnnecessaryEmptinessCheckInspection */
         return [
             'class'     => $class,

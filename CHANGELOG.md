@@ -25,6 +25,8 @@
   default error message is now e.g. `/^(?:[a-z]+)$/Du`
 - fix: if an array was submitted, its other values were used as arguments of the filter, e.g. "strip_tags" could keep tags.
   Every value is filtered on its own now
+- fix: `data-validator="non-strict"` from the README ended in an `UnknownValidationRule` exception on a case-sensitive file
+  system, only "NonStrict" worked
 - fix: arguments of rules can contain `-`, `_` and `\`, e.g. `data-validator="regex(/^[a-z-]+\d$/)"`
 - fix: the default error messages contain the submitted value and were written into the html
   (`data-error-template-selector`) without escaping. They are escaped now, `getErrorMessages()` still returns the

@@ -4,6 +4,7 @@ use Respect\Validation\Validator as v;
 use voku\HtmlFormValidator\Rules\MaxLength;
 use voku\HtmlFormValidator\Rules\NonStrict;
 use voku\HtmlFormValidator\Validator;
+use voku\HtmlFormValidator\ValidatorRulesManager;
 
 /**
  * @internal
@@ -1784,6 +1785,14 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
         $formValidator = new Validator('<form>' . $fields . '</form>');
 
         static::assertSame($isValid, $formValidator->validate(['x' => ['a', 'other' => 'b']])->isSuccess());
+    }
+
+    public function testNonStrictIsTheNameOfTheClass()
+    {
+        // the name must match the file name, "class_exists()" is not enough here: another test can already have loaded the class
+        foreach (['non-strict', 'NonStrict', 'nonStrict', ' non-strict ', NonStrict::class] as $rule) {
+            static::assertSame('NonStrict', (new ValidatorRulesManager())->getClassViaAlias($rule)['class']);
+        }
     }
 
     public function testRequiredRulesOfAGroup()

@@ -20,6 +20,7 @@ use voku\helper\UTF8;
 use voku\HtmlFormValidator\Exceptions\NoValidationRule;
 use voku\HtmlFormValidator\Exceptions\UnknownFilter;
 use voku\HtmlFormValidator\Exceptions\UnknownValidationRule;
+use voku\HtmlFormValidator\Rules\In;
 
 class Validator
 {
@@ -37,6 +38,25 @@ class Validator
      * @var string[][]
      */
     private $required_rules = [];
+
+    /**
+     * The same rules as in "$rules", but one by one: the values of an "<option>" and a "pattern" can contain a "|".
+     *
+     * @var string[][][]
+     */
+    private $rules_list = [];
+
+    /**
+     * @var bool[][]
+     */
+    private $file_fields = [];
+
+    /**
+     * Fields without "data-validator", see "parseInputForRules()".
+     *
+     * @var bool[][]
+     */
+    private $default_fields = [];
 
     /**
      * @var string[][]
@@ -122,6 +142,15 @@ class Validator
             return null;
         }
 
+        // filter every element on its own, otherwise the other elements would be arguments of the filter
+        if (\is_array($currentFieldData)) {
+            foreach ($currentFieldData as $key => $value) {
+                $currentFieldData[$key] = $this->applyFilter($value, $fieldFilter);
+            }
+
+            return $currentFieldData;
+        }
+
         //
         // fixed filters
         //
@@ -139,17 +168,14 @@ class Validator
         \assert(\is_string($fieldFilter));
         \assert(\is_array($fieldFilterArgs));
 
-        $currentFieldData = (array) $currentFieldData;
-        foreach ($fieldFilterArgs as $arg) {
-            $currentFieldData[] = $arg;
-        }
+        \array_unshift($fieldFilterArgs, $currentFieldData);
 
         //
         // custom filters
         //
 
         if (isset($this->filters_custom[$fieldFilter])) {
-            return \call_user_func_array($this->filters_custom[$fieldFilter], $currentFieldData);
+            return \call_user_func_array($this->filters_custom[$fieldFilter], $fieldFilterArgs);
         }
 
         //
@@ -157,7 +183,7 @@ class Validator
         //
 
         if (\method_exists(UTF8::class, $fieldFilter)) {
-            $currentFieldData = \call_user_func_array([UTF8::class, $fieldFilter], $currentFieldData);
+            $currentFieldData = \call_user_func_array([UTF8::class, $fieldFilter], $fieldFilterArgs);
         } else {
             throw new UnknownFilter(
                 'No filter available for "' . $fieldFilter . '"'
@@ -232,65 +258,32 @@ class Validator
      */
     private function getCurrentFieldValue(array $htmlElementValues, string $field)
     {
-        $fieldArrayPos = UTF8::strpos($field, '[');
-        if ($fieldArrayPos !== false) {
-            $fieldStart = UTF8::substr($field, 0, $fieldArrayPos);
-            $fieldArray = UTF8::substr($field, $fieldArrayPos);
-            if ($fieldArray !== false) {
-                $fieldHelperChar = '';
-                $fieldArrayTmp = \preg_replace_callback(
-                    '/\[([^]]+)]/',
-                    static function ($match) use ($fieldHelperChar) {
-                        return $match[1] . $fieldHelperChar;
-                    },
-                    $fieldArray
-                );
-                $fieldArrayTmp = \explode($fieldHelperChar, \trim((string) $fieldArrayTmp, $fieldHelperChar));
-            } else {
-                $fieldArrayTmp = [];
-            }
-
-            $i = 0;
-            $fieldHelper = [];
-            foreach ($fieldArrayTmp as $fieldArrayTmpInner) {
-                $fieldHelper[$i] = $fieldArrayTmpInner;
-
-                $i++;
-            }
-
-            $currentFieldValue = null;
-
-            switch ($i) {
-                case 4:
-                    if (isset($htmlElementValues[$fieldStart][$fieldHelper[0]][$fieldHelper[1]][$fieldHelper[2]][$fieldHelper[3]])) {
-                        $currentFieldValue = $htmlElementValues[$fieldStart][$fieldHelper[0]][$fieldHelper[1]][$fieldHelper[2]][$fieldHelper[3]];
-                    }
-
-                    break;
-                case 3:
-                    if (isset($htmlElementValues[$fieldStart][$fieldHelper[0]][$fieldHelper[1]][$fieldHelper[2]])) {
-                        $currentFieldValue = $htmlElementValues[$fieldStart][$fieldHelper[0]][$fieldHelper[1]][$fieldHelper[2]];
-                    }
-
-                    break;
-                case 2:
-                    if (isset($htmlElementValues[$fieldStart][$fieldHelper[0]][$fieldHelper[1]])) {
-                        $currentFieldValue = $htmlElementValues[$fieldStart][$fieldHelper[0]][$fieldHelper[1]];
-                    }
-
-                    break;
-                case 1:
-                    if (isset($htmlElementValues[$fieldStart][$fieldHelper[0]])) {
-                        $currentFieldValue = $htmlElementValues[$fieldStart][$fieldHelper[0]];
-                    }
-
-                    break;
-            }
-        } else {
-            $currentFieldValue = $htmlElementValues[$field] ?? null;
+        // "foo[bar][]" -> "foo", "bar", ""
+        $keys = [$field];
+        if (\preg_match('/^([^\[]+)\[(.*)]$/Ds', $field, $matches)) {
+            $keys = \array_merge([$matches[1]], \explode('][', $matches[2]));
         }
 
-        return $currentFieldValue;
+        $values = [$htmlElementValues];
+        foreach ($keys as $key) {
+            $valuesInner = [];
+            foreach ($values as $value) {
+                if ($key !== '') {
+                    $valuesInner[] = $value[$key] ?? null;
+                } elseif (\is_array($value)) {
+                    \array_push($valuesInner, ...\array_values($value));
+                } elseif ($value !== null) {
+                    $valuesInner[] = $value;
+                }
+            }
+            $values = $valuesInner;
+        }
+
+        if (\in_array('', $keys, true)) {
+            return $values === [] ? null : $values;
+        }
+
+        return $values[0];
     }
 
     /**
@@ -320,6 +313,9 @@ class Validator
     {
         // init
         $this->rules = [];
+        $this->rules_list = [];
+        $this->file_fields = [];
+        $this->default_fields = [];
 
         if ($this->selector) {
             $htmlElement = $this->htmlElementDocument->findOneOrFalse($this->selector);
@@ -354,23 +350,53 @@ class Validator
         $htmlElementTagSelector = 'input, textarea, select';
 
         // get the <input>-elements from the htmlElement
-        $inputFromFields = $htmlElement->findMultiOrFalse($htmlElementTagSelector);
-        if ($inputFromFields) {
-            foreach ($inputFromFields as $inputhtmlElementField) {
-                $this->parseInputForRules($inputhtmlElementField, $htmlElementHelperId, $htmlElement);
-                $this->parseInputForFilter($inputhtmlElementField, $htmlElementHelperId);
-            }
+        $inputFields = [];
+        foreach ($htmlElement->find($htmlElementTagSelector) as $inputField) {
+            $inputFields[] = $inputField;
         }
 
         // get the <input>-elements with a matching form="id"
         if (\strpos($htmlElementHelperId, 'html-element-validator-tmp') !== 0) {
-            $inputFromFieldsTmpAll = $this->htmlElementDocument->find($htmlElementTagSelector);
-            foreach ($inputFromFieldsTmpAll as $inputFromFieldTmp) {
-                if ($inputFromFieldTmp->getAttribute('form') === $htmlElementHelperId) {
-                    $this->parseInputForRules($inputFromFieldTmp, $htmlElementHelperId);
-                    $this->parseInputForFilter($inputFromFieldTmp, $htmlElementHelperId);
+            foreach ($this->htmlElementDocument->find($htmlElementTagSelector) as $inputField) {
+                if ($inputField->getAttribute('form') === $htmlElementHelperId) {
+                    $inputFields[] = $inputField;
                 }
             }
+        }
+
+        // get the values that the browser can send for checkboxes, radios and select boxes
+        $selectableValues = [];
+        foreach ($inputFields as $inputField) {
+            $inputName = $inputField->getAttribute('name');
+
+            if ($inputField->tag !== 'select') {
+                $value = $inputField->hasAttribute('value') ? $inputField->getAttribute('value') : 'on';
+                $value = \html_entity_decode($value, \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+                $selectableValues[$inputName][$value] = $value;
+
+                continue;
+            }
+
+            foreach ($inputField->getElementsByTagName('option') as $option) {
+                if ($option->hasAttribute('value')) {
+                    $value = \html_entity_decode($option->getAttribute('value'), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+                } else {
+                    $value = \html_entity_decode($option->text(), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+                    $value = \trim((string) \preg_replace('/[ \t\n\f\r]+/', ' ', $value), ' ');
+                }
+
+                // e.g. "<option value="">Please choose</option>"
+                if ($value === '' && $inputField->hasAttribute('required')) {
+                    continue;
+                }
+
+                $selectableValues[$inputName][$value] = $value;
+            }
+        }
+
+        foreach ($inputFields as $inputField) {
+            $this->parseInputForRules($inputField, $htmlElementHelperId, $selectableValues[$inputField->getAttribute('name')] ?? []);
+            $this->parseInputForFilter($inputField, $htmlElementHelperId);
         }
 
         return true;
@@ -403,24 +429,43 @@ class Validator
     /**
      * Determine if element has validator attributes, and save the given rule.
      *
-     * @param SimpleHtmlDomInterface      $htmlElementField
-     * @param string             $htmlElementHelperId
-     * @param SimpleHtmlDomInterface|null $htmlElement
+     * @param SimpleHtmlDomInterface $htmlElementField
+     * @param string                 $htmlElementHelperId
+     * @param string[]               $selectableValues    <p>The values from all elements with the same name.</p>
      *
      * @return void
      */
     private function parseInputForRules(
         SimpleHtmlDomInterface $htmlElementField,
         string $htmlElementHelperId,
-        SimpleHtmlDomInterface $htmlElement = null
+        array $selectableValues
     ) {
+        $inputName = $htmlElementField->getAttribute('name');
+        $inputType = \strtolower($htmlElementField->getAttribute('type'));
+        $inputRule = $htmlElementField->getAttribute('data-validator');
+        $isSelectable = $htmlElementField->tag === 'select' || $inputType === 'checkbox' || $inputType === 'radio';
+
         if (!$htmlElementField->hasAttribute('data-validator')) {
-            return;
+            // the values of checkboxes, radios and select boxes are always checked
+            if (!$isSelectable || $inputName === '') {
+                return;
+            }
+
+            // keep the rules from another element of the group
+            if (isset($this->rules[$htmlElementHelperId][$inputName])) {
+                if ($htmlElementField->hasAttribute('required')) {
+                    $this->required_rules[$htmlElementHelperId][$inputName] = $this->rules[$htmlElementHelperId][$inputName];
+                }
+
+                return;
+            }
+
+            $this->default_fields[$htmlElementHelperId][$inputName] = true;
+        } else {
+            unset($this->default_fields[$htmlElementHelperId][$inputName]);
         }
 
-        $inputName = $htmlElementField->getAttribute('name');
-        $inputType = $htmlElementField->getAttribute('type');
-        $inputRule = $htmlElementField->getAttribute('data-validator');
+        $inputRules = \preg_split("/\|+(?![^(?:]*\))/", $inputRule, -1, \PREG_SPLIT_NO_EMPTY) ?: [];
 
         if (\stripos($inputRule, 'auto') !== false) {
             //
@@ -430,7 +475,7 @@ class Validator
             if ($inputType) {
                 $selectedRule = $this->autoSelectRuleByInputType($inputType);
                 if ($selectedRule) {
-                    $inputRule .= '|' . $selectedRule;
+                    $inputRules[] = $selectedRule;
                 }
             }
 
@@ -438,9 +483,34 @@ class Validator
             // html5 pattern to regex
             //
 
-            $inputPattern = $htmlElementField->getAttribute('pattern');
-            if ($inputPattern) {
-                $inputRule .= '|regex(/' . $inputPattern . '/)';
+            $inputPattern = \html_entity_decode($htmlElementField->getAttribute('pattern'), \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+            if ($inputPattern !== '') {
+                // The regex needs the "u"-modifier, but then "\d" and "\w" would match more than in the browser.
+                $asciiClasses = [
+                    '\d' => '0-9',
+                    '\D' => '\x00-\x2f\x3a-\x{10ffff}',
+                    '\w' => '0-9A-Z_a-z',
+                    '\W' => '\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x{10ffff}',
+                ];
+                $isInBrackets = false;
+                $inputPattern = \preg_replace_callback(
+                    '/\\\\.|[\[\]\/]/s',
+                    static function (array $match) use ($asciiClasses, &$isInBrackets): string {
+                        if (isset($asciiClasses[$match[0]])) {
+                            return $isInBrackets ? $asciiClasses[$match[0]] : '[' . $asciiClasses[$match[0]] . ']';
+                        }
+
+                        if ($match[0] === '[' || $match[0] === ']') {
+                            $isInBrackets = $match[0] === '[';
+                        }
+
+                        return $match[0] === '/' ? '\/' : $match[0];
+                    },
+                    $inputPattern
+                );
+
+                // the browser compares the pattern with the complete value
+                $inputRules[] = 'regex(' . \serialize('/^(?:' . $inputPattern . ')$/Du') . ')';
             }
 
             //
@@ -449,68 +519,48 @@ class Validator
 
             $inputMinLength = $htmlElementField->getAttribute('minlength');
             if ($inputMinLength) {
-                $inputRule .= '|minLength(' . \serialize($inputMinLength) . ')';
+                $inputRules[] = 'minLength(' . \serialize($inputMinLength) . ')';
             }
 
             $inputMaxLength = $htmlElementField->getAttribute('maxlength');
             if ($inputMaxLength) {
-                $inputRule .= '|maxLength(' . \serialize($inputMaxLength) . ')';
+                $inputRules[] = 'maxLength(' . \serialize($inputMaxLength) . ')';
             }
 
             $inputMin = $htmlElementField->getAttribute('min');
             if ($inputMin) {
-                $inputRule .= '|min(' . \serialize($inputMin) . ')';
+                $inputRules[] = 'min(' . \serialize($inputMin) . ')';
             }
 
             $inputMax = $htmlElementField->getAttribute('max');
             if ($inputMax) {
-                $inputRule .= '|max(' . \serialize($inputMax) . ')';
+                $inputRules[] = 'max(' . \serialize($inputMax) . ')';
             }
         }
 
-        /** @noinspection MissingOrEmptyGroupStatementInspection */
-        /** @noinspection PhpStatementHasEmptyBodyInspection */
         if (
-            \stripos($inputRule, 'NonStrict') !== false
-            ||
-            \stripos($inputRule, 'non-strict') !== false
+            $isSelectable
+            &&
+            \stripos($inputRule, 'NonStrict') === false
+            &&
+            \stripos($inputRule, 'non-strict') === false
         ) {
-            // do not check
-        } else {
-            /** @noinspection NestedPositiveIfStatementsInspection */
-            if ($htmlElementField->tag === 'select') {
-                $selectableValues = [];
-                foreach ($htmlElementField->getElementsByTagName('option') as $option) {
-                    $selectableValues[] = $option->getNode()->nodeValue;
-                }
-                $inputRule .= '|in(' . \serialize($selectableValues) . ')';
-            } elseif (
-                (
-                    $inputType === 'checkbox'
-                    ||
-                    $inputType === 'radio'
-                )
-                &&
-                $htmlElement
-            ) {
-                $selectableValues = [];
-
-                $htmlElementFieldNames = $htmlElement->findMultiOrFalse('[name=\'' . $htmlElementField->getAttribute('name') . '\']');
-                if ($htmlElementFieldNames) {
-                    foreach ($htmlElementFieldNames as $htmlElementFieldName) {
-                        $selectableValues[] = $htmlElementFieldName->getAttribute('value');
-                    }
-                }
-
-                $inputRule .= '|in(' . \serialize($selectableValues) . ')';
-            }
+            $selectableValues = \array_values($selectableValues);
+            $inRule = 'in(' . \serialize($selectableValues) . ')';
+            $this->validatorRulesManager->addCustomRule($inRule, new In($selectableValues));
+            $inputRules[] = $inRule;
         }
+
+        $this->rules_list[$htmlElementHelperId][$inputName] = $inputRules;
+        $this->rules[$htmlElementHelperId][$inputName] = \implode('|', $inputRules);
 
         if ($htmlElementField->hasAttribute('required')) {
-            $this->required_rules[$htmlElementHelperId][$inputName] = $inputRule;
+            $this->required_rules[$htmlElementHelperId][$inputName] = $this->rules[$htmlElementHelperId][$inputName];
         }
 
-        $this->rules[$htmlElementHelperId][$inputName] = $inputRule;
+        if ($inputType === 'file') {
+            $this->file_fields[$htmlElementHelperId][$inputName] = true;
+        }
     }
 
     /**
@@ -582,9 +632,13 @@ class Validator
         // init
         $validatorResult = new ValidatorResult($this->htmlElementDocument);
 
-        foreach ($this->rules as $htmlElementHelperId => $htmlElementFields) {
-            foreach ($htmlElementFields as $field => $fieldRuleOuter) {
-                $currentFieldValue = $this->getCurrentFieldValue($htmlElementValues, $field);
+        foreach ($this->rules_list as $htmlElementHelperId => $htmlElementFields) {
+            foreach ($htmlElementFields as $field => $fieldRules) {
+                // "$_FILES" contains an array for every file, also without "[]" in the name
+                $isFile = isset($this->file_fields[$htmlElementHelperId][$field]);
+
+                $currentFieldValue = $this->getCurrentFieldValue($htmlElementValues, $isFile ? \str_replace('[]', '', $field) : $field);
+                $submittedValue = $currentFieldValue;
 
                 //
                 // use the filter
@@ -615,11 +669,9 @@ class Validator
                 // skip validation, if there was no value and validation is not required
                 //
 
-                if (
-                    $currentFieldValue === null
-                    &&
-                    !isset($this->required_rules[$htmlElementHelperId][$field])
-                ) {
+                $isRequired = isset($this->required_rules[$htmlElementHelperId][$field]);
+
+                if ($currentFieldValue === null && !$isRequired) {
                     continue;
                 }
 
@@ -627,73 +679,99 @@ class Validator
                 // use the validation rules from the dom
                 //
 
-                $fieldRules = \preg_split("/\|+(?![^(?:]*\))/", $fieldRuleOuter);
+                // check every value of e.g. "foo[]" on its own
+                $currentFieldValues = [$currentFieldValue];
+                $submittedValues = [$submittedValue];
+                if (!$isFile && \is_array($currentFieldValue) && \strpos($field, '[]') !== false) {
+                    $currentFieldValues = $currentFieldValue;
+                    $submittedValues = $submittedValue;
+                }
+
+                // The browser never sends an array here, and rules like "notEmpty" or "maxLength" would accept it.
+                if (!$isFile && \array_filter($submittedValues, '\is_array') !== []) {
+                    $fieldRules = ['scalarVal'];
+                }
 
                 $hasPassed = true;
-                if ($fieldRules !== false) {
-                    foreach ($fieldRules as $fieldRule) {
-                        if (!$fieldRule) {
-                            continue;
+                foreach ($fieldRules as $fieldRule) {
+                    if (!$fieldRule) {
+                        continue;
+                    }
+
+                    $validationClassArray = $this->validatorRulesManager->getClassViaAlias($fieldRule);
+
+                    if ($validationClassArray['object']) {
+                        $validationClass = $validationClassArray['object'];
+                    } elseif ($validationClassArray['class']) {
+                        $validationClass = $validationClassArray['class'];
+                    } else {
+                        $validationClass = null;
+                    }
+
+                    $validationClassArgs = $validationClassArray['classArgs'] ?? null;
+
+                    if ($validationClass instanceof AbstractRule) {
+                        $respectValidator = $validationClass;
+                    } else {
+                        $respectValidatorFactory = new Factory();
+                        foreach ($this->rules_namespaces['prepend'] as $rules_namespace) {
+                            $respectValidatorFactory = $respectValidatorFactory->withRuleNamespace($rules_namespace);
                         }
-
-                        $validationClassArray = $this->validatorRulesManager->getClassViaAlias($fieldRule);
-
-                        if ($validationClassArray['object']) {
-                            $validationClass = $validationClassArray['object'];
-                        } elseif ($validationClassArray['class']) {
-                            $validationClass = $validationClassArray['class'];
-                        } else {
-                            $validationClass = null;
+                        foreach ($this->rules_namespaces['append'] as $rules_namespace) {
+                            $respectValidatorFactory = $respectValidatorFactory->withRuleNamespace($rules_namespace);
                         }
-
-                        $validationClassArgs = $validationClassArray['classArgs'] ?? null;
-
-                        if ($validationClass instanceof AbstractRule) {
-                            $respectValidator = $validationClass;
-                        } else {
-                            $respectValidatorFactory = new Factory();
-                            foreach ($this->rules_namespaces['prepend'] as $rules_namespace) {
-                                $respectValidatorFactory = $respectValidatorFactory->withRuleNamespace($rules_namespace);
-                            }
-                            foreach ($this->rules_namespaces['append'] as $rules_namespace) {
-                                $respectValidatorFactory = $respectValidatorFactory->withRuleNamespace($rules_namespace);
-                            }
-                            $translator = $this->getTranslator();
-                            if ($translator) {
-                                Factory::setDefaultInstance(
-                                    $respectValidatorFactory->withTranslator('gettext')
-                                );
-                            }
-
-                            try {
-                                if ($validationClassArgs !== null) {
-                                    $respectValidator = $respectValidatorFactory->rule($validationClass, $validationClassArgs);
-                                } else {
-                                    $respectValidator = $respectValidatorFactory->rule($validationClass);
-                                }
-                            } catch (ComponentException $componentException) {
-                                throw new UnknownValidationRule(
-                                    'No rule defined for: ' . $field . ' (rule: ' . $fieldRule . ' | class: ' . $validationClass . ')',
-                                    500,
-                                    $componentException
-                                );
-                            }
+                        $translator = $this->getTranslator();
+                        if ($translator) {
+                            Factory::setDefaultInstance(
+                                $respectValidatorFactory->withTranslator('gettext')
+                            );
                         }
 
                         try {
-                            $respectValidator->assert($currentFieldValue);
-                        } catch (NestedValidationException $nestedValidationException) {
-                            $validatorResult->setError($field, $fieldRule, $nestedValidationException->getFullMessage(), $currentFieldValue);
-                            $hasPassed = false;
-                        } catch (ValidationException $validationException) {
-                            $validatorResult->setError($field, $fieldRule, $validationException->getMessage(), $currentFieldValue);
-                            $hasPassed = false;
+                            if ($validationClassArgs !== null) {
+                                $respectValidator = $respectValidatorFactory->rule($validationClass, $validationClassArgs);
+                            } else {
+                                $respectValidator = $respectValidatorFactory->rule($validationClass);
+                            }
+                        } catch (ComponentException $componentException) {
+                            throw new UnknownValidationRule(
+                                'No rule defined for: ' . $field . ' (rule: ' . $fieldRule . ' | class: ' . $validationClass . ')',
+                                500,
+                                $componentException
+                            );
                         }
                     }
 
-                    if ($hasPassed === true) {
-                        $validatorResult->setValue($field, $currentFieldValue);
+                    foreach ($currentFieldValues as $key => $value) {
+                        if ($value === null && !$isRequired) {
+                            continue;
+                        }
+
+                        // a filter like "escape" can change a value from the form
+                        if ($respectValidator instanceof In && $respectValidator->validate($submittedValues[$key])) {
+                            continue;
+                        }
+
+                        // one message per rule is enough, a request can contain thousands of wrong values
+                        try {
+                            $respectValidator->assert($value);
+                        } catch (NestedValidationException $nestedValidationException) {
+                            $validatorResult->setError($field, $fieldRule, $nestedValidationException->getFullMessage(), $value);
+                            $hasPassed = false;
+
+                            break;
+                        } catch (ValidationException $validationException) {
+                            $validatorResult->setError($field, $fieldRule, $validationException->getMessage(), $value);
+                            $hasPassed = false;
+
+                            break;
+                        }
                     }
+                }
+
+                // do not write into the html without "data-validator": e.g. the first field can be a hidden field for a checkbox
+                if ($hasPassed === true && !isset($this->default_fields[$htmlElementHelperId][$field])) {
+                    $validatorResult->setValue($field, $currentFieldValue);
                 }
             }
         }

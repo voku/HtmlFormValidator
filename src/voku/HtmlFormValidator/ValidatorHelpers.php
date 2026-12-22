@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace voku\HtmlFormValidator;
 
-use voku\helper\UTF8;
-
 /**
  * Class ValidatorHelpers
  *
@@ -20,13 +18,11 @@ final class ValidatorHelpers
      */
     public static function getArgsFromString($string): array
     {
-        $argsMatches = [];
-        \preg_match('/\((?<args>.*?)\)$/', $string, $argsMatches);
-        $string = (string) \preg_replace('/\((.*?)\)$/', '', $string);
-
         $args = [];
-        if (isset($argsMatches['args'])) {
-            $argTmpString = $argsMatches['args'];
+        $argsStart = \strpos($string, '(');
+        if ($argsStart !== false && \substr($string, -1) === ')') {
+            $argTmpString = (string) \substr($string, $argsStart + 1, -1);
+            $string = (string) \substr($string, 0, $argsStart);
 
             if (self::is_serialized($argTmpString, $argsTmpUnserialized)) {
                 $args = [$argsTmpUnserialized];
@@ -91,7 +87,7 @@ final class ValidatorHelpers
             return true;
         }
 
-        $length = UTF8::strlen($value);
+        $length = \strlen($value);
         $end = '';
         switch ($value[0]) {
             case 's':

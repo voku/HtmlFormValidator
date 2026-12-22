@@ -100,7 +100,7 @@ class ValidatorResult
             $fieldRule = (new ValidatorRulesManager())->getClassViaAlias($fieldRule)['class'];
             $errorMsgFromHtml = $inputTag->getAttribute('data-error-message--' . \strtolower($fieldRule));
             if ($errorMsgFromHtml) {
-                $errorMsg = \sprintf($errorMsgFromHtml, \htmlspecialchars((string) $currentFieldValue, \ENT_QUOTES));
+                $errorMsg = \sprintf($errorMsgFromHtml, \is_array($currentFieldValue) ? '' : \htmlspecialchars((string) $currentFieldValue, \ENT_QUOTES));
                 $this->errorsFromHtml[$field][$errorMsg] = true;
             }
         }

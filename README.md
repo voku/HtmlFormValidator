@@ -52,6 +52,8 @@ $html = '
 </form>
 ';
 
+$formValidator = new Validator($html);
+
 $rules = $formValidator->getAllRules();
 static::assertSame(
     [
@@ -81,7 +83,7 @@ $formValidatorResult = $formValidator->validate($_POST);
 static::assertSame(
     [
         'top5' => [
-            '"fooooo" must be in { "Heino", "Michael Jackson", "Tom Waits", "Nina Hagen", "Marianne Rosenberg" }',
+            '"fooooo" must be in `{ "Heino", "Michael Jackson", "Tom Waits", "Nina Hagen", "Marianne Rosenberg" }`',
         ],
     ],
     $formValidatorResult->getErrorMessages()
@@ -249,10 +251,13 @@ If you want to use the HTML5 validation e.g. for min or max values, or for e.g. 
 
 e.g.: ```data-validator="auto"```
 
-By default we limit the submitted values to the values from the form e.g. for checkboxes, radios or select boxes. If you need to disable this,
-you can use "non-strict". (not recommended)
+By default we limit the submitted values to the values from the form e.g. for checkboxes, radios or select boxes, also without
+"data-validator". If you need to disable this, e.g. because you add options with JavaScript, you can use "non-strict". (not recommended)
 
 e.g.: ```data-validator="non-strict"```
+
+If the name of the field contains "[]", e.g. ```name="colors[]"```, every submitted value is filtered and validated on its own.
+Without "[]", an array is not valid (except for ```type="file"```).
 
 By default we use the error messages from the validation exception class, but you can use your own error messages via:
 "data-error-message--RULE_NAME_HERE" in the html.

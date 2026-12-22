@@ -55,23 +55,16 @@ class ValidatorRulesManager
             ];
         }
 
+        // the arguments first: they can contain every char
+        [$class, $classArgs] = ValidatorHelpers::getArgsFromString(\trim($classWithNamespace));
+        \assert(\is_string($class));
+
         // remove the namespace
-        if (\strpos($classWithNamespace, '\\') !== false) {
-            $class =
-                \substr(
-                    (string) \strrchr(
-                        $classWithNamespace,
-                        '\\'
-                    ),
-                    1
-                );
-        } else {
-            $class = $classWithNamespace;
+        if (\strpos($class, '\\') !== false) {
+            $class = \substr((string) \strrchr($class, '\\'), 1);
         }
 
         $class = \ucfirst(\trim(\str_replace(['-', '_'], '', $class)));
-        [$class, $classArgs] = ValidatorHelpers::getArgsFromString($class);
-        \assert(\is_string($class));
 
         /** @noinspection UnnecessaryEmptinessCheckInspection */
         return [

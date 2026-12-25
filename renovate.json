@@ -10,6 +10,13 @@
                 "phpunit/phpunit"
             ],
             "allowedVersions": "<10"
+        },
+        {
+            "description": "Stay below respect/validation 3: it needs PHP 8.5 and has a different API, this package supports PHP ^7.4 || ^8.0",
+            "matchPackageNames": [
+                "respect/validation"
+            ],
+            "allowedVersions": "<3"
         }
     ]
 }

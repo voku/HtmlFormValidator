@@ -251,6 +251,11 @@ If you want to use the HTML5 validation e.g. for min or max values, or for e.g. 
 
 e.g.: ```data-validator="auto"```
 
+With "auto", ```<input type="email" multiple>``` accepts a comma-separated list like in the browser, e.g. "a@example.com, b@example.com".
+Every address must be valid and must match the "pattern", but "minlength" and "maxlength" are for the whole list. "getValues()"
+returns the submitted string, so you need to split it. The number of addresses is not limited: use "maxlength", if you send
+something to every address. With ```data-validator="auto|email"``` only one address is valid, also with "multiple".
+
 By default we limit the submitted values to the values from the form e.g. for checkboxes, radios or select boxes, also without
 "data-validator". If you need to disable this, e.g. because you add options with JavaScript, you can use "non-strict". (not recommended)
 

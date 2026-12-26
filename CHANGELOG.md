@@ -1,5 +1,12 @@
 # Changelog
 
+### Unreleased
+
+- fix: `<input type="email" multiple>` with `data-validator="auto"` accepts a comma-separated list like in the browser, e.g.
+  `a@example.com, b@example.com`. Every address must be valid and must match the `pattern`. **Please check your code:** if
+  you already use `multiple` and `auto`, the value can now contain several addresses, before only one was valid. If you
+  need exactly one address, remove `multiple` or use `data-validator="email"`
+
 ### 4.0.0 (2026-12-22)
 
 - **breaking:** the values of `<select>`, checkboxes and radios are now also checked without `data-validator`, as described

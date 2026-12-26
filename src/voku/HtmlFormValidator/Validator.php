@@ -67,6 +67,13 @@ class Validator
     private $file_fields = [];
 
     /**
+     * The keys from "$rules_list" of the rules that check every address of an <input type="email" multiple> on its own.
+     *
+     * @var bool[][][]
+     */
+    private $email_list_rules = [];
+
+    /**
      * Fields without "data-validator", see "parseInputForRules()".
      *
      * @var bool[][]
@@ -356,6 +363,7 @@ class Validator
         $this->rules = [];
         $this->rules_list = [];
         $this->file_fields = [];
+        $this->email_list_rules = [];
         $this->default_fields = [];
         $this->hidden_values = [];
         $this->field_paths = [];
@@ -619,6 +627,8 @@ class Validator
         }
 
         $inputRules = \preg_split("/\|+(?![^(?:]*\))/", $inputRule, -1, \PREG_SPLIT_NO_EMPTY) ?: [];
+        $isEmailList = $inputType === 'email' && $htmlElementField->hasAttribute('multiple');
+        $emailListRules = [];
 
         if (\stripos($inputRule, 'auto') !== false) {
             //
@@ -628,6 +638,9 @@ class Validator
             if ($inputType) {
                 $selectedRule = $this->autoSelectRuleByInputType($inputType);
                 if ($selectedRule) {
+                    if ($isEmailList) {
+                        $emailListRules[\count($inputRules)] = true;
+                    }
                     $inputRules[] = $selectedRule;
                 }
             }
@@ -674,7 +687,10 @@ class Validator
                     $inputPattern
                 );
 
-                // the browser compares the pattern with the complete value
+                // the browser compares the pattern with the complete value, or with every address of a list
+                if ($isEmailList) {
+                    $emailListRules[\count($inputRules)] = true;
+                }
                 $inputRules[] = 'regex(' . \serialize('/^(?:' . $inputPattern . ')$/Du') . ')';
             }
 
@@ -717,6 +733,7 @@ class Validator
         }
 
         $this->rules_list[$htmlElementHelperId][$inputName] = $inputRules;
+        $this->email_list_rules[$htmlElementHelperId][$inputName] = $emailListRules;
         $this->rules[$htmlElementHelperId][$inputName] = \implode('|', $inputRules);
 
         // another element of the group can be required
@@ -870,7 +887,7 @@ class Validator
                 }
 
                 $hasPassed = true;
-                foreach ($fieldRules as $fieldRule) {
+                foreach ($fieldRules as $ruleKey => $fieldRule) {
                     if (!$fieldRule) {
                         continue;
                     }
@@ -950,7 +967,16 @@ class Validator
 
                         // one message per rule is enough, a request can contain thousands of wrong values
                         try {
-                            $respectValidator->assert($value);
+                            if (\is_string($value) && isset($this->email_list_rules[$htmlElementHelperId][$field][$ruleKey])) {
+                                foreach (\explode(',', $value) as $email) {
+                                    // only spaces: a line break or a tab is never valid
+                                    if (!$respectValidator->validate(\trim($email, ' '))) {
+                                        throw $respectValidator->reportError($value);
+                                    }
+                                }
+                            } else {
+                                $respectValidator->assert($value);
+                            }
                         } catch (NestedValidationException $nestedValidationException) {
                             $validatorResult->setError($field, $fieldRule, $nestedValidationException->getFullMessage(), $value);
                             $hasPassed = false;

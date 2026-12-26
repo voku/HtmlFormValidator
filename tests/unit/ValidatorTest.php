@@ -2277,6 +2277,66 @@ final class ValidatorTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    /**
+     * @return array<string, array{string, string, bool}>
+     */
+    public function provideEmailLists(): array
+    {
+        $auto = 'type="email" multiple data-validator="auto"';
+        $pattern = $auto . ' pattern=".+@example\.com"';
+
+        return [
+            'one address'                 => [$auto, 'a@example.com', true],
+            'list'                        => [$auto, 'a@example.com,b@example.com', true],
+            'list with a space'           => [$auto, 'a@example.com, b@example.com', true],
+            'spaces around an address'    => [$auto, ' a@example.com ', true],
+            'required'                    => [$auto . ' required', 'a@example.com, b@example.com', true],
+            'wrong address'               => [$auto, 'a@example.com, nope', false],
+            'wrong address first'         => [$auto, 'nope, a@example.com', false],
+            'empty address'               => [$auto, 'a@example.com,', false],
+            'only a comma'                => [$auto, ',', false],
+            'empty'                       => [$auto, '', false],
+            'line break'                  => [$auto, "a@example.com,\nb@example.com", false],
+            'line break at the end'       => [$auto, "a@example.com, b@example.com\r\n", false],
+            'tab'                         => [$auto, "a@example.com,\tb@example.com", false],
+            'other separator'             => [$auto, 'a@example.com; b@example.com', false],
+            'pattern'                     => [$pattern, 'a@example.com, b@example.com', true],
+            'pattern, first is wrong'     => [$pattern, 'x@other.com, b@example.com', false],
+            'pattern, last is wrong'      => [$pattern, 'a@example.com, x@other.com', false],
+            'maxlength of the whole list' => [$auto . ' maxlength="27"', 'a@example.com,b@example.com', true],
+            'maxlength, list is too long' => [$auto . ' maxlength="26"', 'a@example.com,b@example.com', false],
+            'without multiple'            => ['type="email" data-validator="auto"', 'a@example.com, b@example.com', false],
+            'rule "email"'                => ['type="email" multiple data-validator="email"', 'a@example.com, b@example.com', false],
+            'rules "auto" and "email"'    => ['type="email" multiple data-validator="auto|email"', 'a@example.com, b@example.com', false],
+        ];
+    }
+
+    /**
+     * @dataProvider provideEmailLists
+     */
+    public function testEmailList(string $attributes, string $value, bool $isValid)
+    {
+        $result = (new Validator('<form><input name="to" ' . $attributes . '></form>'))->validate(['to' => $value]);
+
+        static::assertSame($isValid, $result->isSuccess());
+        static::assertSame(['to' => $value], $result->getValues());
+    }
+
+    public function testErrorMessageOfAnEmailList()
+    {
+        $html = '<form><input type="email" multiple name="to" data-validator="auto"%s></form>';
+        $values = ['to' => 'a@example.com, nope'];
+
+        static::assertSame(
+            ['to' => ['"a@example.com, nope" must be valid email']],
+            (new Validator(\sprintf($html, '')))->validate($values)->getErrorMessages()
+        );
+        static::assertSame(
+            ['to' => ['Wrong: a@example.com, nope']],
+            (new Validator(\sprintf($html, ' data-error-message--email="Wrong: %s"')))->validate($values)->getErrorMessages()
+        );
+    }
+
     public function testInChecksTheFilteredValue()
     {
         $formValidator = new Validator('<form><input name="x" data-validator="in(abc)" data-filter="own"></form>');

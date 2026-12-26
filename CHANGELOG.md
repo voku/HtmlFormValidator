@@ -1,6 +1,6 @@
 # Changelog
 
-### Unreleased
+### 4.1.0 (2026-12-26)
 
 - fix: `<input type="email" multiple>` with `data-validator="auto"` accepts a comma-separated list like in the browser, e.g.
   `a@example.com, b@example.com`. Every address must be valid and must match the `pattern`. **Please check your code:** if
